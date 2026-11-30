@@ -83,6 +83,10 @@
   .overflow-x-auto::-webkit-scrollbar-thumb{ background:#8aa383; border-radius:10px; border:3px solid #eef2ec; }
   .overflow-x-auto::-webkit-scrollbar-thumb:hover{ background:#5f7d57; }
   .rolagem-topo{ position:sticky; top:0; z-index:15; background:#fff; }
+  .rolagem-grossa{ scrollbar-width:auto; scrollbar-color:#8aa383 #eef2ec; }
+  .rolagem-grossa::-webkit-scrollbar{ width:14px; height:14px; }
+  .rolagem-grossa::-webkit-scrollbar-track{ background:#eef2ec; border-radius:10px; }
+  .rolagem-grossa::-webkit-scrollbar-thumb{ background:#8aa383; border-radius:10px; border:3px solid #eef2ec; }
   .glass{ background:rgba(255,255,255,.72); backdrop-filter:blur(12px); }
   .grad-brand{ background-image:linear-gradient(135deg,#4c9a3f 0%,#2f6f2a 55%,#22521f 100%); }
   .grad-gold{ background-image:linear-gradient(135deg,#f3cf5a 0%,#e1aa2e 50%,#b97a18 100%); }
@@ -203,14 +207,14 @@ const Toggle = ({on, onChange}) =>
     <div className={cx("w-5 h-5 bg-white rounded-full shadow transition", on&&"translate-x-5")}/></button>;
 
 // Rolagem horizontal com barra EM CIMA e embaixo (sincronizadas): não precisa descer a tela para rolar a tabela
-function RolagemX({children, className}){
+function RolagemX({children, className, topoSolto}){
   const topo=useRef(null), corpo=useRef(null), [larg,setLarg]=useState(0), [precisa,setPrecisa]=useState(false), trava=useRef(false);
   useEffect(()=>{ const el=corpo.current; if(!el) return; const medir=()=>{ setLarg(el.scrollWidth); setPrecisa(el.scrollWidth>el.clientWidth+2); };
     medir(); let ro=null; try{ ro=new ResizeObserver(medir); ro.observe(el); if(el.firstElementChild) ro.observe(el.firstElementChild); }catch(e){ window.addEventListener("resize",medir); }
     return ()=>{ if(ro) ro.disconnect(); else window.removeEventListener("resize",medir); }; });
   const sinc=(de,para)=>{ if(trava.current){ trava.current=false; return; } if(de.current&&para.current&&para.current.scrollLeft!==de.current.scrollLeft){ trava.current=true; para.current.scrollLeft=de.current.scrollLeft; } };
   return <>
-    {precisa && <div ref={topo} onScroll={()=>sinc(topo,corpo)} className="overflow-x-auto rolagem-topo" aria-label="Barra de rolagem superior"><div style={{width:larg,height:1}}/></div>}
+    {precisa && <div ref={topo} onScroll={()=>sinc(topo,corpo)} className={cx("overflow-x-auto", topoSolto?"bg-white":"rolagem-topo")} aria-label="Barra de rolagem superior"><div style={{width:larg,height:1}}/></div>}
     <div ref={corpo} onScroll={()=>sinc(corpo,topo)} className={cx("overflow-x-auto",className)}>{children}</div>
   </>; }
 const Modal = ({open, onClose, children, wide}) => {
@@ -2752,7 +2756,8 @@ function HistoricoPontoDia({ambiente, casa}){
         let diasF=null;
         datas.forEach(data=>{ if(c.admissao&&data<c.admissao) return; if(c.fimContrato&&data>c.fimContrato) return;
           const rr=regsDe(c,data); const aloc=c.unidade!=null?diaEscala(escala,escalaOv,c.unidade,data,wdDe(data)).find(a=>String(a.pid)===String(c.id)&&a.tipo==="clt"):null;
-          const escalado=!!(aloc&&aloc.turno!=="folga"); if(!rr.length && !escalado) return;
+          const escalado=!!(aloc&&aloc.turno!=="folga"); const ehFolga=!!(aloc&&aloc.turno==="folga");
+          if(!rr.length && !escalado && !ehFolga) return;
           const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(c.unidade,unidades);
           if(casaNome && casaP!==casaNome && String(c.unidade)!==String(casa)) return;
           const j=jornadaDoDia(rr,null); let d=null;
@@ -2760,9 +2765,9 @@ function HistoricoPontoDia({ambiente, casa}){
           const ext50=d?(d.ext50||0):0, ext100=d?(d.ext100||0):0, not=d?(d.notLeg||0):0;
           const ini0=(()=>{ const m=/(\d{1,2}):(\d{2})/.exec(String((aloc&&aloc.h)||c.horaEntrada||"")); return m?Number(m[1])*60+Number(m[2]):null; })();
           let atraso=0; if(j.ent!=null&&ini0!=null&&escalado){ let dif=Math.round(j.ent/60)%1440-ini0; if(dif< -720) dif+=1440; if(dif>10 && dif<=180) atraso=dif; }   // mais de 3h depois = troca de turno, não atraso
-          const sit=!rr.length?"Falta (escalado sem ponto)":j.estado==="fim"?(aloc&&aloc.turno==="folga"?"Completo · folga trabalhada":d&&d.feriado?"Completo · feriado":"Completo"):"Incompleto (sem saída)";
+          const sit=!rr.length?(ehFolga?"Folga":"Falta (escalado sem ponto)"):j.estado==="fim"?(aloc&&aloc.turno==="folga"?"Completo · folga trabalhada":d&&d.feriado?"Completo · feriado":"Completo"):"Incompleto (sem saída)";
           out.push({k:"c"+c.id+data, pk:"c"+c.id, data, nome:c.nome, cargo:c.cargo||"", casa:casaP, previsto:!aloc?"fora da escala":aloc.turno==="folga"?"folga":(aloc.h||aloc.turno), ent:j.ent, pausa:j.pausas&&j.pausas[0], sai:j.sai, trab:Math.round(j.trab/60), pausaMin:Math.round(j.pausa/60),
-            ext50, ext100, not, atraso, sit, falta:!rr.length, completo:j.estado==="fim", ajuste:rr.some(r=>r.ajuste||r.lancadoGestor) }); }); });
+            ext50, ext100, not, atraso, sit, folga:ehFolga, falta:!rr.length&&!ehFolga, semPonto:!rr.length, completo:j.estado==="fim", ajuste:rr.some(r=>r.ajuste||r.lancadoGestor) }); }); });
     } else {
       (freelas||[]).forEach(f=>{ datas.forEach(data=>{ const rr=regsDe(f,data); if(!rr.length) return; const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(f.unidade,unidades); if(casaNome && casaP!==casaNome) return;
         const j=jornadaDoDia(rr,null);
@@ -2770,14 +2775,14 @@ function HistoricoPontoDia({ambiente, casa}){
           sit:j.estado==="fim"?"Completo":"Incompleto (sem saída)", completo:j.estado==="fim", valor:valorFreela?valorFreela(f):null }); }); });
     }
     return out.sort((a,b)=>a.data.localeCompare(b.data)||String(a.nome).localeCompare(b.nome)); },[clts,freelas,registros,pontoHist,ini,fim,casa,ambiente,escala,escalaOv,atestados,cltExtraAjuste]); // eslint-disable-line
-  const FILTROS=ehFree?[["","Todos os dias"],["inc","Sem saída"]]:[["","Todos os dias"],["extra","Com hora extra"],["not","Com adicional noturno"],["falta","Faltas"],["atraso","Atrasos"],["inc","Sem saída"]];
-  const passa=(x)=> so==="extra"?x.ext50+x.ext100>0 : so==="not"?x.not>0 : so==="falta"?x.falta : so==="atraso"?x.atraso>0 : so==="inc"?(!x.falta&&!x.completo) : true;
+  const FILTROS=ehFree?[["","Todos os dias"],["inc","Sem saída"]]:[["","Todos os dias"],["extra","Com hora extra"],["not","Com adicional noturno"],["falta","Faltas"],["atraso","Atrasos"],["folga","Folgas"],["inc","Sem saída"]];
+  const passa=(x)=> so==="extra"?x.ext50+x.ext100>0 : so==="not"?x.not>0 : so==="falta"?x.falta : so==="atraso"?x.atraso>0 : so==="folga"?x.folga : so==="inc"?(!x.semPonto&&!x.completo) : true;
   const vis=linhas.filter(x=>bate(x.nome) && passa(x));
   const S2=(arr,k)=>arr.reduce((s2,x)=>s2+(Number(x[k])||0),0);
-  const tot={ trab:S2(vis,"trab"), e50:S2(vis,"ext50"), e100:S2(vis,"ext100"), not:S2(vis,"not"), diasExtra:vis.filter(x=>x.ext50+x.ext100>0).length, diasNot:vis.filter(x=>x.not>0).length, faltas:vis.filter(x=>x.falta).length, atrasos:vis.filter(x=>x.atraso>0).length, atrasoMin:S2(vis,"atraso"), inc:vis.filter(x=>!x.falta&&!x.completo).length };
+  const tot={ trab:S2(vis,"trab"), e50:S2(vis,"ext50"), e100:S2(vis,"ext100"), not:S2(vis,"not"), diasExtra:vis.filter(x=>x.ext50+x.ext100>0).length, diasNot:vis.filter(x=>x.not>0).length, faltas:vis.filter(x=>x.falta).length, atrasos:vis.filter(x=>x.atraso>0).length, atrasoMin:S2(vis,"atraso"), inc:vis.filter(x=>!x.semPonto&&!x.completo).length, folgas:vis.filter(x=>x.folga).length };
   // visão por colaborador (totais do período)
   const porPessoa=Object.values(vis.reduce((m,x)=>{ const p=m[x.pk]||(m[x.pk]={pk:x.pk,nome:x.nome,cargo:x.cargo,casas:new Set(),dias:0,trab:0,ext50:0,ext100:0,not:0,diasExtra:[],diasNot:[],faltas:[],atrasos:[],atrasoMin:0,inc:0,valor:0});
-    p.casas.add(x.casa); if(!x.falta){ p.dias++; p.trab+=x.trab; } p.ext50+=x.ext50; p.ext100+=x.ext100; p.not+=x.not; if(x.ext50+x.ext100>0) p.diasExtra.push(x.data); if(x.not>0) p.diasNot.push(x.data); if(x.falta) p.faltas.push(x.data); if(x.atraso>0){ p.atrasos.push(x.data); p.atrasoMin+=x.atraso; } if(!x.falta&&!x.completo) p.inc++; if(x.valor) p.valor+=x.valor; return m; },{})).sort((a,b)=>String(a.nome).localeCompare(b.nome));
+    p.casas.add(x.casa); if(x.folga) p.folgas=(p.folgas||[]).concat(x.data); if(!x.semPonto){ p.dias++; p.trab+=x.trab; } p.ext50+=x.ext50; p.ext100+=x.ext100; p.not+=x.not; if(x.ext50+x.ext100>0) p.diasExtra.push(x.data); if(x.not>0) p.diasNot.push(x.data); if(x.falta) p.faltas.push(x.data); if(x.atraso>0){ p.atrasos.push(x.data); p.atrasoMin+=x.atraso; } if(!x.semPonto&&!x.completo) p.inc++; if(x.valor) p.valor+=x.valor; return m; },{})).sort((a,b)=>String(a.nome).localeCompare(b.nome));
   const dm=(d)=>d.slice(8)+"/"+d.slice(5,7); const WD=["seg","ter","qua","qui","sex","sáb","dom"];
   const rotPer=ini===fim?fmtDataBR(ini):fmtDataBR(ini)+" a "+fmtDataBR(fim);
   const exportar=()=>{ const q=(v)=>'"'+String(v??"").replace(/"/g,'""')+'"'; let cab, rows;
@@ -2801,16 +2806,17 @@ function HistoricoPontoDia({ambiente, casa}){
       {FILTROS.map(([k,l])=><button key={k||"t"} onClick={()=>setSo(k)} aria-pressed={so===k} className={cx("px-2.5 py-1 rounded-lg text-xs font-semibold border", so===k?"grad-brand text-white border-transparent":"bg-white border-slate-200 text-slate-600 hover:bg-slate-50")}>{l}</button>)}
     </div>
     <div className="px-5 py-2 flex flex-wrap gap-2 text-xs border-b border-slate-50" aria-label="Resumo do período">
-      <Badge tone="slate">{porPessoa.length} pessoa(s) · {vis.filter(x=>!x.falta).length} dia(s) · {fmtHoras(tot.trab)} trabalhadas</Badge>
+      <Badge tone="slate">{porPessoa.length} pessoa(s) · {vis.filter(x=>!x.semPonto).length} dia(s) trabalhado(s) · {fmtHoras(tot.trab)} trabalhadas</Badge>
       {!ehFree && <Badge tone={tot.diasExtra?"green":"slate"}>{tot.diasExtra} dia(s) com hora extra{tot.e50?" · 50%: "+fmtHoras(tot.e50):""}{tot.e100?" · 100%: "+fmtHoras(tot.e100):""}</Badge>}
       {!ehFree && <Badge tone={tot.diasNot?"violet":"slate"}>{tot.diasNot} dia(s) com adicional noturno{tot.not?" · "+fmtHoras(tot.not):""}</Badge>}
       {!ehFree && tot.faltas>0 && <Badge tone="red">{tot.faltas} falta(s)</Badge>}
       {!ehFree && tot.atrasos>0 && <Badge tone="amber">{tot.atrasos} atraso(s) · {fmtHoras(tot.atrasoMin)}</Badge>}
       {tot.inc>0 && <Badge tone="amber">{tot.inc} sem saída</Badge>}
+      {!ehFree && tot.folgas>0 && <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">{tot.folgas} folga(s)</span>}
       {datas.length>=93 && <span className="text-amber-700">Mostrando no máximo 93 dias — diminua o período.</span>}
     </div>
-    <div className="overflow-auto max-h-[560px]">{ver==="pessoas" ? <table className="w-full text-sm min-w-[900px]">
-      <thead className="sticky top-0 z-10"><tr className="text-left text-slate-400 border-b border-slate-100 bg-white">{["Colaborador","Casa","Dias trab.","Horas",...(ehFree?["Valor (diárias)"]:["Hora extra","Adicional noturno","Faltas","Atrasos"]),"Sem saída"].map(h=><th key={h} className={thc}>{h}</th>)}</tr></thead>
+    <RolagemX topoSolto className="overflow-y-auto max-h-[calc(100vh-170px)] min-h-[240px] rolagem-grossa">{ver==="pessoas" ? <table className="w-full text-sm min-w-[900px]">
+      <thead className="sticky top-0 z-10"><tr className="text-left text-slate-400 border-b border-slate-100 bg-white">{["Colaborador","Casa","Dias trab.","Horas",...(ehFree?["Valor (diárias)"]:["Hora extra","Adicional noturno","Faltas","Atrasos","Folgas"]),"Sem saída"].map(h=><th key={h} className={thc}>{h}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-50">{porPessoa.map(p=><tr key={p.pk} className="hover:bg-slate-50/70 align-top" aria-label={"Ponto pessoa "+p.nome}>
         <td className="px-3 py-2"><div className="font-semibold text-slate-800">{p.nome}</div><div className="text-[11px] text-slate-400">{p.cargo}</div></td>
         <td className="px-3 py-2 text-slate-600">{[...p.casas].join(", ")}</td>
@@ -2819,30 +2825,31 @@ function HistoricoPontoDia({ambiente, casa}){
         <td className="px-3 py-2">{p.diasExtra.length?<><Badge tone="green">{p.diasExtra.length} dia(s){p.ext50?" · 50% "+fmtHoras(p.ext50):""}{p.ext100?" · 100% "+fmtHoras(p.ext100):""}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.diasExtra.map(dm).join(", ")}</div></>:<span className="text-xs text-slate-400">Não</span>}</td>
         <td className="px-3 py-2">{p.diasNot.length?<><Badge tone="violet">{p.diasNot.length} dia(s) · {fmtHoras(p.not)}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.diasNot.map(dm).join(", ")}</div></>:<span className="text-xs text-slate-400">Não</span>}</td>
         <td className="px-3 py-2">{p.faltas.length?<><Badge tone="red">{p.faltas.length}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.faltas.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td>
-        <td className="px-3 py-2">{p.atrasos.length?<><Badge tone="amber">{p.atrasos.length} · {fmtHoras(p.atrasoMin)}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.atrasos.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td></>}
+        <td className="px-3 py-2">{p.atrasos.length?<><Badge tone="amber">{p.atrasos.length} · {fmtHoras(p.atrasoMin)}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.atrasos.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td>
+        <td className="px-3 py-2">{(p.folgas||[]).length?<><span className="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">{p.folgas.length}</span><div className="text-[10px] text-slate-500 mt-0.5">{p.folgas.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td></>}
         <td className="px-3 py-2">{p.inc?<Badge tone="amber">{p.inc}</Badge>:<span className="text-slate-300">—</span>}</td></tr>)}
         {porPessoa.length===0 && <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-400">Ninguém com esse filtro no período.</td></tr>}</tbody></table>
     : <table className="w-full text-sm min-w-[980px]">
       <thead className="sticky top-0 z-10"><tr className="text-left text-slate-400 border-b border-slate-100 bg-white">{["Data","Colaborador","Casa","Previsto","Entrada","Intervalo","Saída","Trabalhado",...(ehFree?["Valor"]:["Hora extra","Adic. noturno","Atraso"]),"Situação"].map(h=><th key={h} className={thc}>{h}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-50">
-        {vis.map(x=><tr key={x.k} className={cx("hover:bg-slate-50/70", x.falta&&"bg-rose-50/40")} aria-label={"Ponto dia "+x.nome}>
-          <td className="px-3 py-2 whitespace-nowrap tabular-nums text-slate-600">{dm(x.data)} <span className="text-[10px] text-slate-400">{WD[wdDe(x.data)]}</span></td>
-          <td className="px-3 py-2"><div className="font-semibold text-slate-800">{x.nome}</div><div className="text-[11px] text-slate-400">{x.cargo}</div></td>
+        {vis.map(x=><tr key={x.k} className={cx(x.folga?"bg-orange-50 hover:bg-orange-100/70":"hover:bg-slate-50/70", x.falta&&"bg-rose-50/40")} aria-label={"Ponto dia "+x.nome}>
+          <td className={cx("px-3 py-2 whitespace-nowrap tabular-nums text-slate-600", x.folga&&"border-l-4 border-orange-400")}>{x.folga && <span className="block text-[11px] font-extrabold uppercase text-orange-600">Folga</span>}{dm(x.data)} <span className="text-[10px] text-slate-400">{WD[wdDe(x.data)]}</span></td>
+          <td className="px-3 py-2 min-w-[160px]"><div className="font-semibold text-slate-800 leading-tight">{x.nome}</div><div className="text-[11px] text-slate-400">{x.cargo}</div></td>
           <td className="px-3 py-2 text-slate-600">{x.casa}</td>
-          <td className="px-3 py-2 text-slate-500 text-xs">{x.previsto||"—"}</td>
+          <td className="px-3 py-2 text-slate-500 text-xs whitespace-nowrap">{x.previsto||"—"}</td>
           <td className="px-3 py-2 tabular-nums">{hm(x.ent)}</td>
           <td className="px-3 py-2 tabular-nums text-slate-500 text-xs">{x.pausa?hm(x.pausa.ini)+" – "+(x.pausa.fim!=null?hm(x.pausa.fim):"…"):"—"}{x.pausaMin?<div className="text-[10px] text-slate-400">{fmtHoras(x.pausaMin)}</div>:null}</td>
           <td className="px-3 py-2 tabular-nums">{hm(x.sai)}</td>
           <td className="px-3 py-2 tabular-nums font-bold text-slate-900">{x.trab?fmtHoras(x.trab):"—"}</td>
           {ehFree ? <td className="px-3 py-2">{x.valor!=null?<Badge tone="free">{fmtBRL(x.valor)}</Badge>:"—"}</td> : <>
-          <td className="px-3 py-2">{x.ext50+x.ext100>0 ? <div className="flex flex-col gap-0.5">{x.ext50>0&&<Badge tone="green">Sim · +{fmtHoras(x.ext50)} (50%)</Badge>}{x.ext100>0&&<Badge tone="amber">Sim · +{fmtHoras(x.ext100)} (100%)</Badge>}</div> : <span className="text-xs text-slate-400">{x.falta?"—":"Não"}</span>}</td>
-          <td className="px-3 py-2">{x.not>0?<Badge tone="violet">{fmtHoras(x.not)}</Badge>:<span className="text-xs text-slate-400">{x.falta?"—":"Não"}</span>}</td>
+          <td className="px-3 py-2">{x.ext50+x.ext100>0 ? <div className="flex flex-col gap-0.5">{x.ext50>0&&<Badge tone="green">Sim · +{fmtHoras(x.ext50)} (50%)</Badge>}{x.ext100>0&&<Badge tone="amber">Sim · +{fmtHoras(x.ext100)} (100%)</Badge>}</div> : <span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
+          <td className="px-3 py-2">{x.not>0?<Badge tone="violet">{fmtHoras(x.not)}</Badge>:<span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
           <td className="px-3 py-2">{x.atraso>0?<Badge tone="red">{x.atraso} min</Badge>:<span className="text-slate-300">—</span>}</td></>}
-          <td className="px-3 py-2"><Badge tone={x.falta?"red":x.completo?"green":"amber"}>{x.sit}</Badge>{x.ajuste&&<div className="text-[10px] text-slate-400 mt-0.5">com ajuste/lançado pelo gestor</div>}</td>
+          <td className="px-3 py-2">{x.folga&&x.semPonto ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">Folga</span> : <span className="whitespace-nowrap"><Badge tone={x.falta?"red":x.completo?"green":"amber"}>{x.sit}</Badge></span>}{x.ajuste&&<div className="text-[10px] text-slate-400 mt-0.5">com ajuste/lançado pelo gestor</div>}</td>
         </tr>)}
         {vis.length===0 && <tr><td colSpan={12} className="px-4 py-8 text-center text-slate-400">{busca||so?"Ninguém com esse filtro no período.":"Nenhum ponto nem escalado no período"+(casaNome?" nesta casa":"")+"."}</td></tr>}
-      </tbody></table>}</div>
-    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 50% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. A casa é a escolhida nos botões do topo.</div>
+      </tbody></table>}</RolagemX>
+    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 50% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. Linha laranja = folga na escala. A casa é a escolhida nos botões do topo.</div>
   </Card>; }
 function PontoLive() {
   const { registros:registrosAll, clts, freelas, unidades, escala, escalaOv, pontoHist, valorFreela } = useStore();
