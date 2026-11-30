@@ -3933,6 +3933,8 @@ function Relatorios() {
   // Período livre (De / Até): um dia, uma semana, o mês... Folha do mês e PJ usam o mês da data "De" (competência).
   const [per,setPer]=useState(()=>{ const r=mesAtualRange(); return {ini:r.ini,fim:r.fim}; });
   const [pessoaSel,setPessoaSel]=useState("");      // colaborador (opcional)
+  const [busca,setBusca]=useState("");              // busca por nome (vale para todos os relatórios e exportações)
+  const bate=(nome)=>{ const q=normTxt(busca.trim()); return !q || normTxt(String(nome||"")).includes(q); };
   const ini=per.ini, fim=per.fim<per.ini?per.ini:per.fim; const ym=ini.slice(0,7);
   const [y_,m_]=ym.split("-").map(Number); const [mi,mf]=mesDe(y_,m_);
   useRegistrosPeriodo(mi<ini?mi:ini, mf>fim?mf:fim);
@@ -3963,7 +3965,7 @@ function Relatorios() {
   const atestadosDe=(c)=>(atestados||[]).filter(a=>naData(a.data) && ((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf)))).length;
   // ---- análise do ponto: batidas reais agrupadas por pessoa e dia ----
   const pessoasPonto=[...clts.filter(c=>c.status!=="inativo"&&c.vinculo!=="confianca").map(c=>({...c,_t:"clt"})), ...(freelasComPagamentos||[]).filter(f=>f.status!=="inativo").map(f=>({...f,_t:"free"}))]
-    .filter(p=>naCasa(p.unidade)).sort((a,b)=>String(a.nome).localeCompare(b.nome));
+    .filter(p=>naCasa(p.unidade) && bate(p.nome)).sort((a,b)=>String(a.nome).localeCompare(b.nome));
   const regsDe=(p,ds)=>(registros||[]).filter(r=>(r.data===ds||r.dia===ds) && ((r.pid!=null&&String(r.pid)===String(p.id))||(p.cpf&&r.cpf&&soDigitos(r.cpf)===soDigitos(p.cpf))||r.nome===p.nome));
   const hhmm=(s_)=> s_==null?"":(()=>{ const t=((Math.round(s_/60))%1440+1440)%1440; return String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0"); })();
   const linhaDia=(p,ds)=>{ const rr=regsDe(p,ds); const ehHoje=ds===hojeStr(); const agora=new Date(); const j=jornadaDoDia(rr, ehHoje?agora.getHours()*3600+agora.getMinutes()*60:null);
@@ -4017,7 +4019,9 @@ function Relatorios() {
       return {cols:["Pago em","Nome","Tipo","Referente a","Forma","Observação","Valor"], rows:out, tot:[6], nota:"Tudo o que saiu do caixa com data de pagamento neste mês (extrato), de qualquer competência."}; },
   };
   const filtros=[["pontodia","Ponto por dia"],["horasmes","Horas no período"],["folha","Folha do mês"],["dias","Dias trabalhados & faltas"],["extras","Horas extras"],["noturno","Adicional noturno"],["banco","Banco de horas"],["freelas","Freelancers"],["pj","Prestadores PJ"],["pagos","Pagamentos feitos"]];
-  const rel=R[f]();
+  const rel=(()=>{ const r=R[f](); if(!busca.trim()) return r;
+    const iN=r.cols.findIndex(c=>/^(Colaborador|Nome|Prestador|Freelancer)$/i.test(c)); if(iN<0) return r;   // relatório de uma pessoa só: já filtrado
+    return {...r, rows:r.rows.filter(row=>bate(row[iN]&&row[iN].v)), nota:(r.nota?r.nota+" · ":"")+"filtrado por “"+busca.trim()+"”"}; })();
   const fmtC=(c)=> c.t==="brl"?fmtBRL(c.v) : c.t==="h"?(c.v?fmtHoras(Math.round(c.v)):"—") : c.t==="saldo"?fmtSaldo(Math.round(c.v)) : c.t==="n"?String(c.v) : c.v;
   const totRow=rel.tot&&rel.rows.length ? rel.cols.map((_,i)=> i===0?{v:"Total",t:"s"} : rel.tot.includes(i) ? {v:soma(rel.rows,i),t:(rel.rows[0][i]||{}).t} : {v:"",t:"s"}) : null;
   // ===== Folha de ponto (espelho) individual em PDF, uma página por colaborador, com assinaturas =====
@@ -4110,12 +4114,16 @@ function Relatorios() {
       {(f==="pontodia"||f==="horasmes") && <Field label="Colaborador (opcional — também filtra a folha de ponto)"><Select value={pessoaSel} onChange={e=>setPessoaSel(e.target.value)} aria-label="Colaborador do ponto"><option value="">Todos</option>{pessoasPonto.map(p=><option key={p._t+"-"+p.id} value={p._t+"-"+p.id}>{p.nome} · {p._t==="free"?"Freelancer":vinc(p)}</option>)}</Select></Field>}
     </div>
     <FiltroCasa casa={casa} setCasa={setCasa} unidades={unidades}/>
+    <div className="flex flex-wrap items-center gap-2 mb-3 max-w-xl"><div className="relative flex-1 min-w-[220px]"><Icon d={I.search} className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"/>
+      <input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Buscar colaborador pelo nome" aria-label="Buscar colaborador no relatório" className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-brand-400 text-sm bg-white"/></div>
+      {busca && <button onClick={()=>setBusca("")} className="text-xs font-semibold text-slate-500 hover:text-slate-800">Limpar</button>}
+      {busca && <span className="text-xs text-slate-500">{rel.rows.length} linha(s)</span>}</div>
     {rel.nota && <div className="mb-3 text-xs text-slate-500">{rel.nota}</div>}
     <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-sm min-w-[640px]">
       <thead><tr className="text-left text-slate-400 border-b border-slate-100">{rel.cols.map(h=><th key={h} className="px-3 py-3 font-semibold text-xs">{h}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-50">
         {rel.rows.map((r,i)=><tr key={i} className="hover:bg-slate-50/70">{r.map((c,j)=><td key={j} className={cx("px-3 py-2.5", j===0?"font-semibold text-slate-800":"text-slate-600", c.t!=="s"&&"tabular-nums whitespace-nowrap", c.t==="saldo"&&c.v<0&&"text-rose-600")}>{fmtC(c)}</td>)}</tr>)}
-        {rel.rows.length===0 && <tr><td colSpan={rel.cols.length} className="px-4 py-8 text-center text-slate-400">Nada neste mês{casa!=="todas"?" nesta casa":""}.</td></tr>}
+        {rel.rows.length===0 && <tr><td colSpan={rel.cols.length} className="px-4 py-8 text-center text-slate-400">{busca.trim()?"Ninguém com “"+busca.trim()+"” neste relatório"+(casa!=="todas"?" nesta casa":"")+".":"Nada neste mês"+(casa!=="todas"?" nesta casa":"")+"."}</td></tr>}
       </tbody>
       {totRow && <tfoot><tr className="border-t-2 border-slate-100 bg-slate-50/60 font-bold">{totRow.map((c,j)=><td key={j} className="px-3 py-2.5 tabular-nums whitespace-nowrap">{c.t==="s"?c.v:fmtC(c)}</td>)}</tr></tfoot>}
     </table></div></Card>
