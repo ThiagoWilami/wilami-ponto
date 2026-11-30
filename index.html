@@ -2728,6 +2728,87 @@ const STATUS = {
   faltou:{l:"Faltou",tone:"red",c:"#f43f5e"},
   folga:{l:"Folga",tone:"slate",c:"#cbd5e1"},
 };
+// ===== Ponto de um dia anterior (Ponto ao vivo): como fechou, se teve hora extra — filtra por data, casa e nome =====
+function HistoricoPontoDia({ambiente, casa}){
+  const { clts, freelas, unidades, registros, pontoHist, escala, escalaOv, getDossie, cltExtraAjuste, gorjetasCLT, atestados, faltaDescontoDesde, feriadosExtras, valorFreela } = useStore();
+  const ontem=ymd(addDias(new Date(),-1));
+  const [data,setData]=useState(ontem); const [busca,setBusca]=useState(""); const [soExtra,setSoExtra]=useState(false);
+  useRegistrosPeriodo(data,data);
+  const ehFree=ambiente==="free"; const nd=(d)=>d===data;
+  const casaNome=casa==="todas"?null:((unidades.find(u=>String(u.id)===String(casa))||{}).nome||null);
+  const regsTodos=[...(pontoHist||[]),...(registros||[])];
+  const regsDoDia=regsTodos.filter(r=>(r.data||r.dia)===data);
+  const bate=(nome)=>{ const q=normTxt(busca.trim()); return !q || normTxt(nome||"").includes(q); };
+  const hm=(sec)=> sec==null?"—":(()=>{ const t=((Math.round(sec/60))%1440+1440)%1440; return String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0"); })();
+  const regsDe=(p)=>regsDoDia.filter(r=>(r.pid!=null&&String(r.pid)===String(p.id))||(p.cpf&&r.cpf&&soDigitos(r.cpf)===soDigitos(p.cpf))||r.nome===p.nome);
+  const linhas=useMemo(()=>{ const out=[];
+    if(!ehFree){
+      const ctx={ apurCLT:apurarHoras(regsTodos).filter(x=>x.tipo==="clt"&&x.completo&&nd(x.dia)), cltExtraAjuste:cltExtraAjuste||{}, gorjetasCLT:gorjetasCLT||{}, ymRef:data.slice(0,7), getDossie, naData:nd,
+        faltasCtx:{escala,escalaOv,registros:regsTodos,atestados,ini:data,fim:data,hoje:hojeStr(),nowMin:0,desde:"0000-00-00"}, feriados:feriadosExtras };
+      (clts||[]).filter(c=>c.vinculo!=="confianca" && !c.admissaoCancelada && (!c.admissao||c.admissao<=data) && (!c.fimContrato||c.fimContrato>=data)).forEach(c=>{
+        const rr=regsDe(c); const aloc=c.unidade!=null?diaEscala(escala,escalaOv,c.unidade,data,wdDe(data)).find(a=>String(a.pid)===String(c.id)&&a.tipo==="clt"):null;
+        const escalado=!!(aloc&&aloc.turno!=="folga");
+        if(!rr.length && !escalado) return;
+        const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(c.unidade,unidades);
+        if(casaNome && casaP!==casaNome && String(c.unidade)!==String(casa)) return;
+        const j=jornadaDoDia(rr,null); let d=null;
+        if(rr.length){ try{ const l=calcFolhaLinha(c,ctx); d=(l.dias||[]).find(x=>x.data===data)||null; }catch(e){} }
+        const ext50=d?(d.ext50||0):0, ext100=d?(d.ext100||0):0, not=d?(d.notLeg||0):0;
+        const ini0=(()=>{ const m=/(\d{1,2}):(\d{2})/.exec(String((aloc&&aloc.h)||c.horaEntrada||"")); return m?Number(m[1])*60+Number(m[2]):null; })();
+        let atraso=0; if(j.ent!=null&&ini0!=null&&escalado){ let dif=Math.round(j.ent/60)%1440-ini0; if(dif< -720) dif+=1440; if(dif>10) atraso=dif; }
+        const sit=!rr.length?"Falta (escalado sem ponto)":j.estado==="fim"?(aloc&&aloc.turno==="folga"?"Completo · folga trabalhada":d&&d.feriado?"Completo · feriado":"Completo"):"Incompleto (sem saída)";
+        out.push({k:"c"+c.id, nome:c.nome, cargo:c.cargo||"", casa:casaP, previsto:!aloc?"fora da escala":aloc.turno==="folga"?"folga":(aloc.h||aloc.turno), ent:j.ent, pausa:j.pausas&&j.pausas[0], sai:j.sai, trab:Math.round(j.trab/60), pausaMin:Math.round(j.pausa/60),
+          ext50, ext100, not, atraso, sit, falta:!rr.length, completo:j.estado==="fim", ajuste:rr.some(r=>r.ajuste||r.lancadoGestor) });
+      });
+    } else {
+      (freelas||[]).forEach(f=>{ const rr=regsDe(f); if(!rr.length) return; const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(f.unidade,unidades); if(casaNome && casaP!==casaNome) return;
+        const j=jornadaDoDia(rr,null);
+        out.push({k:"f"+f.id, nome:f.nome, cargo:f.cargo||"Freelancer", casa:casaP, previsto:"", ent:j.ent, pausa:j.pausas&&j.pausas[0], sai:j.sai, trab:Math.round(j.trab/60), pausaMin:Math.round(j.pausa/60), ext50:0, ext100:0, not:0, atraso:0,
+          sit:j.estado==="fim"?"Completo":"Incompleto (sem saída)", completo:j.estado==="fim", valor:valorFreela?valorFreela(f):null }); });
+    }
+    return out.sort((a,b)=>String(a.nome).localeCompare(b.nome)); },[clts,freelas,registros,pontoHist,data,casa,ambiente,escala,escalaOv,atestados,cltExtraAjuste]); // eslint-disable-line
+  const vis=linhas.filter(x=>bate(x.nome) && (!soExtra || x.ext50+x.ext100>0));
+  const tot={ trab:vis.reduce((s2,x)=>s2+x.trab,0), e50:vis.reduce((s2,x)=>s2+x.ext50,0), e100:vis.reduce((s2,x)=>s2+x.ext100,0), comExtra:vis.filter(x=>x.ext50+x.ext100>0).length, faltas:vis.filter(x=>x.falta).length, inc:vis.filter(x=>!x.falta&&!x.completo).length };
+  const exportar=()=>{ const cab=["Data","Colaborador","Cargo","Casa","Previsto","Entrada","Saída intervalo","Volta intervalo","Saída","Trabalhado","Pausa","HE 50%","HE 100%","Adic. noturno","Atraso (min)","Situação"];
+    const q=(v)=>'"'+String(v??"").replace(/"/g,'""')+'"';
+    const linhasCsv=vis.map(x=>[fmtDataBR(data),x.nome,x.cargo,x.casa,x.previsto,hm(x.ent),x.pausa?hm(x.pausa.ini):"",x.pausa&&x.pausa.fim!=null?hm(x.pausa.fim):"",hm(x.sai),fmtHoras(x.trab),fmtHoras(x.pausaMin),x.ext50?fmtHoras(x.ext50):"",x.ext100?fmtHoras(x.ext100):"",x.not?fmtHoras(x.not):"",x.atraso||"",x.sit].map(q).join(";"));
+    baixarBlob(new Blob(["\ufeff"+[cab.map(q).join(";"),...linhasCsv].join("\n")],{type:"text/csv;charset=utf-8"}),"Ponto "+data+(casaNome?" - "+casaNome:"")+".csv"); };
+  const WD=["segunda","terça","quarta","quinta","sexta","sábado","domingo"];
+  return <Card className="overflow-hidden mt-4" aria-label="Ponto de dias anteriores">
+    <div className="px-5 py-3 border-b border-slate-100 flex flex-wrap items-center gap-3">
+      <h3 className="font-bold text-slate-900 flex items-center gap-2 mr-auto"><Icon d={I.calendar||I.clock} className="w-4 h-4 text-brand-500"/> Ponto de outro dia · {ehFree?"Freela":"CLT"} <span className="text-xs font-normal text-slate-400">{WD[wdDe(data)]}, {fmtDataBR(data)}{casaNome?" · "+casaNome:""}</span></h3>
+      <div className="flex items-center gap-1.5">{[["Ontem",ontem],["Anteontem",ymd(addDias(new Date(),-2))]].map(([l,d])=><button key={l} onClick={()=>setData(d)} className={cx("px-2.5 py-1.5 rounded-lg text-xs font-semibold border", data===d?"grad-brand text-white border-transparent":"bg-white border-slate-200 text-slate-600 hover:bg-slate-50")}>{l}</button>)}
+        <input type="date" value={data} max={hojeStr()} onChange={e=>e.target.value&&setData(e.target.value)} aria-label="Data do ponto" className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-sm"/></div>
+      <div className="relative"><Icon d={I.search} className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"/><input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Buscar pelo nome" aria-label="Buscar no ponto do dia" className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 text-sm w-48"/></div>
+      {!ehFree && <label className="text-xs text-slate-600 flex items-center gap-1.5"><input type="checkbox" checked={soExtra} onChange={e=>setSoExtra(e.target.checked)} aria-label="Só com hora extra"/> só com hora extra</label>}
+      <Btn size="sm" variant="ghost" icon={I.download} onClick={exportar} disabled={!vis.length}>CSV</Btn>
+    </div>
+    <div className="px-5 py-2 flex flex-wrap gap-2 text-xs border-b border-slate-50">
+      <Badge tone="slate">{vis.length} pessoa(s) · {fmtHoras(tot.trab)} trabalhadas</Badge>
+      {!ehFree && <Badge tone={tot.comExtra?"green":"slate"}>{tot.comExtra} com hora extra{tot.e50?" · 50%: "+fmtHoras(tot.e50):""}{tot.e100?" · 100%: "+fmtHoras(tot.e100):""}</Badge>}
+      {!ehFree && tot.faltas>0 && <Badge tone="red">{tot.faltas} falta(s)</Badge>}
+      {tot.inc>0 && <Badge tone="amber">{tot.inc} sem saída</Badge>}
+      <span className="text-slate-400 self-center">A casa é a escolhida no filtro acima. Use a casa "Todas" para ver todas.</span>
+    </div>
+    <div className="overflow-auto max-h-[520px]"><table className="w-full text-sm min-w-[860px]">
+      <thead className="sticky top-0 z-10"><tr className="text-left text-slate-400 border-b border-slate-100 bg-white">{["Colaborador","Casa","Previsto","Entrada","Intervalo","Saída","Trabalhado",...(ehFree?["Valor"]:["Hora extra","Atraso"]),"Situação"].map(h=><th key={h} className="px-3 py-2.5 font-semibold text-xs bg-white">{h}</th>)}</tr></thead>
+      <tbody className="divide-y divide-slate-50">
+        {vis.map(x=><tr key={x.k} className={cx("hover:bg-slate-50/70", x.falta&&"bg-rose-50/40")} aria-label={"Ponto dia "+x.nome}>
+          <td className="px-3 py-2"><div className="font-semibold text-slate-800">{x.nome}</div><div className="text-[11px] text-slate-400">{x.cargo}</div></td>
+          <td className="px-3 py-2 text-slate-600">{x.casa}</td>
+          <td className="px-3 py-2 text-slate-500 text-xs">{x.previsto||"—"}</td>
+          <td className="px-3 py-2 tabular-nums">{hm(x.ent)}</td>
+          <td className="px-3 py-2 tabular-nums text-slate-500 text-xs">{x.pausa?hm(x.pausa.ini)+" – "+(x.pausa.fim!=null?hm(x.pausa.fim):"…"):"—"}{x.pausaMin?<div className="text-[10px] text-slate-400">{fmtHoras(x.pausaMin)}</div>:null}</td>
+          <td className="px-3 py-2 tabular-nums">{hm(x.sai)}</td>
+          <td className="px-3 py-2 tabular-nums font-bold text-slate-900">{x.trab?fmtHoras(x.trab):"—"}</td>
+          {ehFree ? <td className="px-3 py-2">{x.valor!=null?<Badge tone="free">{fmtBRL(x.valor)}</Badge>:"—"}</td> : <>
+          <td className="px-3 py-2">{x.ext50+x.ext100>0 ? <div className="flex flex-col gap-0.5">{x.ext50>0&&<Badge tone="green">Sim · +{fmtHoras(x.ext50)} (50%)</Badge>}{x.ext100>0&&<Badge tone="amber">Sim · +{fmtHoras(x.ext100)} (100%)</Badge>}</div> : <span className="text-xs text-slate-400">{x.falta?"—":"Não"}</span>}</td>
+          <td className="px-3 py-2">{x.atraso>0?<Badge tone="red">{x.atraso} min</Badge>:<span className="text-slate-300">—</span>}</td></>}
+          <td className="px-3 py-2"><Badge tone={x.falta?"red":x.completo?"green":"amber"}>{x.sit}</Badge>{x.ajuste&&<div className="text-[10px] text-slate-400 mt-0.5">com ajuste/lançado pelo gestor</div>}</td>
+        </tr>)}
+        {vis.length===0 && <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-400">{busca||soExtra?"Ninguém com esse filtro neste dia.":"Nenhum ponto nem escalado neste dia"+(casaNome?" nesta casa":"")+"."}</td></tr>}
+      </tbody></table></div>
+  </Card>; }
 function PontoLive() {
   const { registros:registrosAll, clts, freelas, unidades, escala, escalaOv, pontoHist, valorFreela } = useStore();
   // Só os registros de HOJE alimentam o status ao vivo (a coleção persiste entre os dias).
@@ -2943,6 +3024,8 @@ function PontoLive() {
         </tbody>
       </table></div>}
     </Card>
+
+    <HistoricoPontoDia ambiente={ambiente} casa={casaFiltro}/>
 
     {/* Modal: gerar/copiar link para enviar por WhatsApp (NÃO abre relógio local) */}
     <Modal open={!!linkModal} onClose={()=>setLinkModal(null)}>
