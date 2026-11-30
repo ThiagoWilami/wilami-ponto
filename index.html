@@ -2031,6 +2031,13 @@ function cmoCfgDe(cfg){ const c={...CMO_PADRAO, ...(cfg||{})}; const n=(v,d)=>{ 
 function cmoEncargos(rem, cfg){ const r2=(x)=>Math.round((Number(x)||0)*100)/100; rem=Math.max(0,Number(rem)||0);
   const d13=rem/12, fer=rem/12, ter=fer/3, base=rem+d13+fer+ter; const fgts=base*cfg.fgts/100, inss=base*cfg.patronal/100, multa=cfg.multaFGTS?fgts*0.4:0;
   return { rem:r2(rem), d13:r2(d13), ferias:r2(fer+ter), fgts:r2(fgts), inss:r2(inss), multa:r2(multa), encargos:r2(d13+fer+ter+fgts+inss+multa) }; }
+// Custo do CLT/Freela Fixo para a empresa no mês (mesma conta do CMO): CLT+ = remuneração + 13º/férias/1/3 + FGTS/INSS + VT (sem os 6%);
+// CLT sem registro da contabilidade e Freela Fixo = remuneração + VT.
+function custoEmpresaDe(c, l, cfg, envContab){ const r2=(x)=>Math.round((Number(x)||0)*100)/100;
+  const rem=r2(l.salario+(l.extrasVal||0)+(l.notVal||0)+(l.dsrReflexo||0)+(l.reposicao||0)-(l.descFaltas||0)-(l.descDSR||0)-(l.descAtrasos||0));
+  const sr=c.vinculo==="fixo"||!ehCltMais(c,envContab); const vtBruto=r2(l.vtLiquido!=null?l.vtLiquido:l.vt||0); const vt=r2(Math.max(0,vtBruto-(sr?0:(l.vtDesconto||0))));
+  const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg);
+  return {...e, rem, vt, vtDesc:sr?0:r2(l.vtDesconto||0), semReg:sr, total:r2(e.rem+e.encargos+vt)}; }
 function CMOPage(){
   const { clts, pjs, freelasComPagamentos, unidades, registros, pontoHist, getDossie, cltExtraAjuste, gorjetasCLT, escala, escalaOv, atestados, faltaDescontoDesde, feriadosExtras, acesso, cmoConfig, setCmoConfig, empresaContratante, envContab, salvarClt } = useStore();
   const toast=useContext(ToastCtx); const podeSigilo=!acesso||acesso.podeSigilo; const r2=(x)=>Math.round((Number(x)||0)*100)/100;
@@ -2056,12 +2063,11 @@ function CMOPage(){
           const sr=ehSemReg(c); const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg);
           out.push({k:"conf-"+c.id, c, tipo:"conf", rot:sr?"Gerência":"Gerência CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:true, ...e, vt:0, total:r2(e.rem+e.encargos), obs:pc.dias<30?pc.dias+"/30 dias":""}); return; }
         const l=calcFolhaLinha(c,ctx); const fixo=c.vinculo==="fixo";
-        const rem=r2(l.salario+(l.extrasVal||0)+(l.notVal||0)+(l.dsrReflexo||0)+(l.reposicao||0)-(l.descFaltas||0)-(l.descDSR||0)-(l.descAtrasos||0));
-        const sr=fixo||ehSemReg(c); const vtBruto=r2(l.vtLiquido!=null?l.vtLiquido:l.vt||0); const vt=r2(Math.max(0,vtBruto-(sr?0:(l.vtDesconto||0))));
+        const ce=custoEmpresaDe(c,l,cfg,envContab); const rem=ce.rem, vt=ce.vt, sr=ce.semReg;
         if(rem<=0 && vt<=0) return;
-        const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg);
+        const e=ce;
         const obs=[l.porDia?l.porDia.dias+" dia(s) trabalhado(s)":l.diasContrato<30?l.diasContrato+"/30 dias":"", c.demissao&&c.demissao.data&&nd(c.demissao.data)?"saiu "+fmtDataBR(c.demissao.data):"", (l.extrasVal||0)>0?"extras "+fmtBRL(l.extrasVal):"", (l.descFaltas||0)>0?"faltas −"+fmtBRL(l.descFaltas):""].filter(Boolean).join(" · ");
-        out.push({k:(fixo?"fixo-":"clt-")+c.id, c, tipo:fixo?"fixo":"clt", rot:fixo?"Freela Fixo":sr?"CLT":"CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:!fixo, ...e, vt, vtDesc:sr?0:r2(l.vtDesconto||0), total:r2(e.rem+e.encargos+vt), obs}); });
+        out.push({k:(fixo?"fixo-":"clt-")+c.id, c, tipo:fixo?"fixo":"clt", rot:fixo?"Freela Fixo":sr?"CLT":"CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:!fixo, ...e, vt, vtDesc:ce.vtDesc, total:ce.total, obs}); });
     (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && naCasa(pj.unidade)).forEach(pj=>{ const pv=pjValorNoPeriodo(pj,ini,fim); const v=r2(pv.total); if(v<=0) return; const d=pv.det.find(x=>!x.cheio);
       out.push({k:"pj-"+pj.id, tipo:"pj", rot:"PJ", nome:pj.nome, cargo:pj.servico||"Prestação de serviço", casa:casaDe(pj.unidade), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, obs:d?d.dias+" dia(s) do mês":""}); });
     if(cfg.freelas) (freelasComPagamentos||[]).forEach(f=>{ const js=(f.jornadasHist||[]).filter(j=>nd(j.data) && naCasa(j.unidade)); if(!js.length) return; const v=r2(js.reduce((s,j)=>s+(Number(j.valor)||0),0)); if(v<=0) return;
@@ -3932,9 +3938,10 @@ function minutosNoturnos(punches){ const g=a=>{ const p=punches.find(x=>x.acao==
 const fmtSaldo=(min)=> (min<0?"-":"+")+fmtHoras(min);
 function Relatorios() {
   const { clts, freelasComPagamentos, pjs, unidades, registros, pontoHist, getDossie, cltExtraAjuste, gorjetasCLT, escala, escalaOv, atestados, faltaDescontoDesde, feriadosExtras,
-    pagamentosCLT, pagamentosPJ, pagamentosFreela, relFin, acesso, empresaContratante } = useStore();
+    pagamentosCLT, pagamentosPJ, pagamentosFreela, relFin, acesso, empresaContratante, cmoConfig, envContab } = useStore();
   const toast=useContext(ToastCtx);
   const _clock=useClock(60000);
+  const cmoCfg=cmoCfgDe((cmoConfig||{}).enc);
   const [f,setF]=useState("pontodia");
   const [casa,setCasa]=useState("todas");
   // Período livre (De / Até): um dia, uma semana, o mês... Folha do mês e PJ usam o mês da data "De" (competência).
@@ -3996,9 +4003,10 @@ function Relatorios() {
         if(!n&&!inc) return null; return [S(p.nome),S(p._t==="free"?"Freelancer":vinc(p)),N(n),H(Math.round(trab/60)),H(n?Math.round(trab/60/n):0),H(Math.round(pausa/60)),N(inc)]; }).filter(Boolean);
       return {cols:["Colaborador","Vínculo","Dias completos","Horas trabalhadas","Média por dia","Pausas","Dias incompletos"], rows, tot:[2,3,5,6],
         nota:"Somente dias com entrada e saída. Dias incompletos = bateu entrada e não bateu a saída (conferir em Ajustes de ponto)."}; },
-    folha:()=>{ const rows=folhaDe(mi,mf).map(({c,l})=>[S(c.nome),S(vinc(c)),N((l.dias||[]).length),N(l.faltasQtd),B(l.salario),B(l.extrasVal),B(l.notVal+l.dsrReflexo),B(l.reposicao),B(l.descontos),B(l.liquido),B(l.vt)]);
-      return {cols:["Colaborador","Vínculo","Dias trab.","Faltas","Salário","Extras","Noturno + DSR","Complemento","Descontos","Líquido","VT (à parte)"], rows, tot:[4,5,6,7,8,9,10,2,3],
-        nota:"Competência "+fmtCompetencia(ym)+" (mês inteiro da data inicial). Mesma conta da folha e de Pagamentos: salário proporcional aos dias de contrato + extras + adicional noturno + DSR + complemento do combinado − descontos (faltas, DSR, atrasos, 6% VT). O VT é pago à parte."}; },
+    folha:()=>{ const rows=folhaDe(mi,mf).map(({c,l})=>{ const ce=custoEmpresaDe(c,l,cmoCfg,envContab);
+        return [S(c.nome),S(c.vinculo==="fixo"?"Freela Fixo":ehCltMais(c,envContab)?vinc(c)+"+":vinc(c)),N((l.dias||[]).length),N(l.faltasQtd),B(l.salario),B(l.extrasVal),B(l.notVal+l.dsrReflexo),B(l.reposicao),B(l.descontos),B(l.liquido),B(l.vt),B(ce.encargos),B(ce.total)]; });
+      return {cols:["Colaborador","Vínculo","Dias trab.","Faltas","Salário","Extras","Noturno + DSR","Complemento","Descontos","Líquido","VT (à parte)","Encargos e provisões","Custo total p/ empresa"], rows, tot:[4,5,6,7,8,9,10,11,12,2,3], destaque:12,
+        nota:"Competência "+fmtCompetencia(ym)+" (mês inteiro da data inicial). Mesma conta da folha e de Pagamentos: salário proporcional aos dias de contrato + extras + adicional noturno + DSR + complemento do combinado − descontos (faltas, DSR, atrasos, 6% VT). O VT é pago à parte. Custo total p/ empresa = mesma conta do CMO: CLT+ (registro da contabilidade) com 13º, férias + 1/3, FGTS"+(cmoCfg.patronal?" e INSS patronal":"")+" + VT (sem os 6%); CLT sem registro e Freela Fixo = remuneração + VT."}; },
     dias:()=>{ const rows=folha.map(({c,l})=>{ const esc=diasTrabalhoNoPeriodo(c,ini,fim,escala,{}); return [S(c.nome),S(vinc(c)),S(c.admissao?fmtDataBR(c.admissao):""),N(l.diasContrato),N(esc),N((l.dias||[]).length),N(l.faltasQtd),S((l.faltaDatas||[]).map(d=>d.slice(8,10)+"/"+d.slice(5,7)).join(", ")),N(atestadosDe(c)),N(l.atrasosQtd)]; });
       return {cols:["Colaborador","Vínculo","Admissão","Dias de contrato","Dias na escala","Dias trabalhados (ponto)","Faltas","Datas das faltas","Atestados","Atrasos"], rows, tot:[4,5,6,8,9],
         nota:"Dias na escala = dias de trabalho previstos (folgas fora) dentro do contrato. Dias trabalhados = dias com entrada e saída no ponto. Faltas = escalado sem ponto e sem atestado (a partir da data de início do controle em Configurações)."}; },
@@ -4126,13 +4134,13 @@ function Relatorios() {
       {busca && <button onClick={()=>setBusca("")} className="text-xs font-semibold text-slate-500 hover:text-slate-800">Limpar</button>}
       {busca && <span className="text-xs text-slate-500">{rel.rows.length} linha(s)</span>}</div>
     {rel.nota && <div className="mb-3 text-xs text-slate-500">{rel.nota}</div>}
-    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-sm min-w-[640px]">
-      <thead><tr className="text-left text-slate-400 border-b border-slate-100">{rel.cols.map(h=><th key={h} className="px-3 py-3 font-semibold text-xs">{h}</th>)}</tr></thead>
+    <Card className="overflow-hidden"><div className="overflow-auto max-h-[calc(100vh-140px)]" aria-label="Tabela do relatório"><table className="w-full text-sm min-w-[640px]">
+      <thead className="sticky top-0 z-10"><tr className="text-left text-slate-400 border-b border-slate-100 bg-white shadow-[0_1px_0_0_rgb(241,245,249)]">{rel.cols.map((h,j)=><th key={h} className={cx("px-3 py-3 font-semibold text-xs bg-white", rel.destaque===j&&"text-brand-700")}>{h}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-50">
-        {rel.rows.map((r,i)=><tr key={i} className="hover:bg-slate-50/70">{r.map((c,j)=><td key={j} className={cx("px-3 py-2.5", j===0?"font-semibold text-slate-800":"text-slate-600", c.t!=="s"&&"tabular-nums whitespace-nowrap", c.t==="saldo"&&c.v<0&&"text-rose-600")}>{fmtC(c)}</td>)}</tr>)}
+        {rel.rows.map((r,i)=><tr key={i} className="hover:bg-slate-50/70">{r.map((c,j)=><td key={j} className={cx("px-3 py-2.5", j===0?"font-semibold text-slate-800":rel.destaque===j?"font-bold text-brand-800 bg-brand-50/40":"text-slate-600", c.t!=="s"&&"tabular-nums whitespace-nowrap", c.t==="saldo"&&c.v<0&&"text-rose-600")}>{fmtC(c)}</td>)}</tr>)}
         {rel.rows.length===0 && <tr><td colSpan={rel.cols.length} className="px-4 py-8 text-center text-slate-400">{busca.trim()?"Ninguém com “"+busca.trim()+"” neste relatório"+(casa!=="todas"?" nesta casa":"")+".":"Nada neste mês"+(casa!=="todas"?" nesta casa":"")+"."}</td></tr>}
       </tbody>
-      {totRow && <tfoot><tr className="border-t-2 border-slate-100 bg-slate-50/60 font-bold">{totRow.map((c,j)=><td key={j} className="px-3 py-2.5 tabular-nums whitespace-nowrap">{c.t==="s"?c.v:fmtC(c)}</td>)}</tr></tfoot>}
+      {totRow && <tfoot className="sticky bottom-0 z-10"><tr className="border-t-2 border-slate-100 bg-slate-50 font-bold">{totRow.map((c,j)=><td key={j} className="px-3 py-2.5 tabular-nums whitespace-nowrap">{c.t==="s"?c.v:fmtC(c)}</td>)}</tr></tfoot>}
     </table></div></Card>
   </div>;
 }
