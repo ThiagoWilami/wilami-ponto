@@ -1482,6 +1482,7 @@ function StoreProvider({children}) {
       subirDocsInline("pj",{...pj,id:novoId}); }
     // mudou a cor/escala/folga/turno → refaz o padrão semanal nas casas onde o PJ já está na escala
     const mudou=ant && (["grupoFolga","escala","folgaDia","turnoEscala"].some(k=>String(ant[k]??"")!==String(pj[k]??"")) || String(ant.folgaDias||"")!==String(pj.folgaDias||""));
+    if(pj.escala==="nao" && (!ant || ant.escala!=="nao")) removerDaEscalaFutura(pj.id,"pj");   // PJ ADM: sai da escala (pagamentos e dossiê continuam)
     if(mudou && pj.escala!=="nao") Object.keys(escala||{}).forEach(uid=>{
       const tem=Object.values(escala[uid]||{}).some(arr=>(arr||[]).some(a=>String(a.pid)===String(pj.id)&&a.tipo==="pj"));
       if(tem) gerarEscalaFixa(pj.id, pj.escala||"6x1", uid, false, folgaRefDe(pj)==null?6:folgaRefDe(pj), "pj", pj.turnoEscala||"noite"); });
@@ -1640,6 +1641,12 @@ function StoreProvider({children}) {
   };
   // Tira a pessoa de TODA a escala (padrão semanal + datas). Compara como texto: "5" e 5 são o mesmo id
   // (a comparação estrita antiga deixava marcações "órfãs" para trás).
+  // tira da escala fixa e das datas de HOJE em diante (o que já passou fica no histórico)
+  const removerDaEscalaFutura=(id,tipo)=>{ const hj=hojeStr();
+    const sai=(a)=> String(a.pid)===String(id) && (tipo==="pj" ? a.tipo==="pj" : a.tipo!=="pj");
+    setEscala(prev=>{ const n={}; Object.keys(prev||{}).forEach(uid=>{ n[uid]={}; Object.keys(prev[uid]||{}).forEach(d=>{ n[uid][d]=(prev[uid][d]||[]).filter(a=>!sai(a)); }); }); return n; });
+    setEscalaOv(prev=>{ const n={}; Object.keys(prev||{}).forEach(uid=>{ n[uid]={}; Object.keys(prev[uid]||{}).forEach(ds=>{ n[uid][ds]= ds<hj ? prev[uid][ds] : (prev[uid][ds]||[]).filter(a=>!sai(a)); }); }); return n; });
+  };
   const removerDaEscala=(id,tipo)=>{
     const sai=(a)=> String(a.pid)===String(id) && (tipo==="pj" ? a.tipo==="pj" : a.tipo!=="pj");
     setEscala(prev=>{ const n={}; Object.keys(prev||{}).forEach(uid=>{ n[uid]={}; Object.keys(prev[uid]||{}).forEach(d=>{ n[uid][d]=(prev[uid][d]||[]).filter(a=>!sai(a)); }); }); return n; });
@@ -1662,9 +1669,9 @@ function StoreProvider({children}) {
 
   // Anexa/atualiza um documento de um colaborador (aceita string legado ou {nome,dados})
   const anexarDoc=(tipo,id,key,doc)=>{
-    if(ehAuto(id)){ const atual=(tipo==="clt"?clts:freelas).find(x=>x.id===id); cadOps.update(docIdDe(id), {docs:{...((atual&&atual.docs)||{}),[key]:doc}}); return; }
+    if(ehAuto(id)){ const atual=(tipo==="clt"?clts:tipo==="pj"?pjsTodos:freelas).find(x=>x.id===id); cadOps.update(docIdDe(id), {docs:{...((atual&&atual.docs)||{}),[key]:doc}}); return; }
     const upd=(prev)=>prev.map(x=>x.id===id?{...x,docs:{...(x.docs||{}),[key]:doc}}:x);
-    if(tipo==="clt") setClts(upd); else setFreelas(upd);
+    if(tipo==="clt") setClts(upd); else if(tipo==="pj") setPjs(upd); else setFreelas(upd);
   };
 
   // Dossiê (faltas/atestados + feedbacks + anexos adicionais)
@@ -6027,7 +6034,7 @@ function Financeiro() {
 
 /* ============================ DOSSIÊ DO COLABORADOR ============================ */
 function Dossie() {
-  const { clts, freelas, unidades, dossie, getDossie, addFalta, addFeedback, addAnexo, anexarDoc, can, atestados, arquivos } = useStore();
+  const { clts, freelas, pjs, unidades, dossie, getDossie, addFalta, addFeedback, addAnexo, anexarDoc, can, atestados, arquivos } = useStore();
   const arqDoc=(v)=> v && typeof v==="object" && v.arquivoId ? arquivos.find(a=>a.id===v.arquivoId) : null;
   const soD=(s)=>(s||"").replace(/\D/g,"");
   const toast=useContext(ToastCtx);
@@ -6037,12 +6044,12 @@ function Dossie() {
   const [casa,setCasa]=useState("todas");
   const [fotoZoom,setFotoZoom]=useState(null); // foto ampliada em tela cheia
   const editavel=can("documentos");
-  const todos=[...clts.map(c=>({tipo:"clt",p:c})),...freelas.map(f=>({tipo:"free",p:f}))]
+  const todos=[...clts.map(c=>({tipo:"clt",p:c})),...freelas.map(f=>({tipo:"free",p:f})),...(pjs||[]).filter(pj=>pjAtivoHoje(pj)).map(pj=>({tipo:"pj",p:pj}))]
     .filter(x=>x.p.nome.toLowerCase().includes(q.toLowerCase()) && (casa==="todas"||x.p.unidade===casa));
   const key = sel && `${sel.tipo}-${sel.p.id}`;
   const dos = sel ? getDossie(key) : {faltas:[],feedbacks:[],anexos:[]};
   // colaborador ATUAL do store (para refletir uploads em tempo real)
-  const pAtual = sel ? ((sel.tipo==="clt"?clts:freelas).find(x=>x.id===sel.p.id) || sel.p) : null;
+  const pAtual = sel ? ((sel.tipo==="clt"?clts:sel.tipo==="pj"?(pjs||[]):freelas).find(x=>x.id===sel.p.id) || sel.p) : null;
   const docsAtual = pAtual?.docs || {};
   // Atestados enviados pelo COLABORADOR (link) → entram no dossiê em tempo real (abonados)
   const atestadosColab = (sel && atestados) ? atestados.filter(a=> String(a.pid)===String(sel.p.id) || (soD(a.cpf) && pAtual && soD(a.cpf)===soD(pAtual.cpf)))
@@ -6088,7 +6095,7 @@ function Dossie() {
     const fImg=zip.folder("Imagens dos documentos");
     const fAssin=zip.folder("Documentos assinados");
     // Ficha de registro (dados cadastrais)
-    const ficha={ ...(pAtual.ficha||{}), colaborador:pAtual.nome, vinculo:sel.tipo==="clt"?"CLT":"Freelancer", cargo:pAtual.cargo,
+    const ficha={ ...(pAtual.ficha||{}), colaborador:pAtual.nome, vinculo:TIPO_ROTULO[sel.tipo]||"Freelancer", cargo:pAtual.cargo||pAtual.servico,
       unidade:unidadeNome(pAtual.unidade,unidades), cpf:pAtual.cpf, tipoPix:pAtual.tipoPix, pix:pAtual.pix, banco:pAtual.banco,
       faltas:dos.faltas, feedbacks:dos.feedbacks };
     fFicha.file("ficha_registro.json", JSON.stringify(ficha,null,2));
@@ -6108,7 +6115,7 @@ function Dossie() {
       }
     }
     fContrato.file("contrato_"+pAtual.nome.replace(/\s+/g,"-")+".pdf",
-      montarPDF("Contrato de trabalho", ["Colaborador: "+pAtual.nome, "Cargo: "+(pAtual.cargo||"—"), "Unidade: "+unidadeNome(pAtual.unidade,unidades), "Admissão: "+(pAtual.admissao||"—"), "Vínculo: "+(sel.tipo==="clt"?"CLT":"Freelancer")]), {binary:true});
+      montarPDF("Contrato de trabalho", ["Colaborador: "+pAtual.nome, "Cargo: "+(pAtual.cargo||"—"), "Unidade: "+unidadeNome(pAtual.unidade,unidades), "Admissão: "+(pAtual.admissao||"—"), "Vínculo: "+(TIPO_ROTULO[sel.tipo]||"Freelancer")]), {binary:true});
     // Anexos por categoria — bytes reais quando houver; senão PDF válido
     (dos.anexos||[]).forEach(a=>{ const alvo = a.categoria==="atestado"?fAtest : a.categoria==="advertencia"?fAssin : fImg;
       if(a.arquivo){ alvo.file(a.nome, b64ToBytes(a.arquivo), {binary:true}); }
@@ -6133,9 +6140,9 @@ function Dossie() {
       {todos.map(({tipo,p})=>
         <button key={tipo+p.id} onClick={()=>{setSel({tipo,p});setTab("docs");}} className="text-left">
           <Card className="p-4 flex items-center gap-3 hover:border-brand-300 transition">
-            <Avatar name={p.nome} src={p.foto} tone={tipo==="clt"?"brand":"free"}/>
+            <Avatar name={p.nome} src={p.foto} tone={tipo==="clt"?"brand":tipo==="pj"?"slate":"free"}/>
             <div className="flex-1 min-w-0"><div className="font-bold text-slate-900 truncate">{p.nome}</div><div className="text-xs text-slate-500">{p.cargo} · {unidadeNome(p.unidade,unidades)}</div></div>
-            <Badge tone={tipo==="clt"?"brand":"free"}>{tipo==="clt"?"CLT":"Freela"}</Badge>
+            <Badge tone={tipo==="clt"?"brand":tipo==="pj"?"blue":"free"}>{tipo==="clt"?"CLT":tipo==="pj"?"PJ":"Freela"}</Badge>
           </Card>
         </button>)}
     </div>
@@ -6150,7 +6157,7 @@ function Dossie() {
               {pAtual?.foto ? <img src={pAtual.foto} alt={sel.p.nome} className="w-16 h-16 object-cover"/> : <Avatar name={sel.p.nome} tone={sel.tipo==="clt"?"brand":"free"} size="w-16 h-16"/>}
             </button>
             <div className="flex-1 min-w-0"><h3 className="text-2xl font-extrabold truncate">{sel.p.nome}</h3>
-              <p className="text-white/80">{sel.p.cargo} · {unidadeNome(sel.p.unidade,unidades)} · {sel.tipo==="clt"?"CLT":"Freelancer"}</p></div>
+              <p className="text-white/80">{sel.p.cargo||sel.p.servico} · {sel.p.unidade==="todas"||sel.p.unidade==null?"Todas as casas":unidadeNome(sel.p.unidade,unidades)} · {TIPO_ROTULO[sel.tipo]||"Freelancer"}{sel.tipo==="pj"&&sel.p.escala==="nao"?" · ADM (fora da escala)":""}</p></div>
             <Btn variant="soft" icon={I.download} onClick={extrairPasta}>Extrair pasta</Btn>
           </div>
         </div>
@@ -7185,6 +7192,7 @@ function PrestadoresPJ(){
             <div className="flex-1 min-w-0"><div className="font-bold text-slate-900 truncate">{pj.nome}</div>
               <div className="text-xs text-slate-500 truncate">{pj.cnpj||"—"} · {pj.servico||"Prestação de serviço"}</div></div>
             {enc && <Badge>Encerrado{pj.fim?" em "+fmtDataBR(pj.fim):""}</Badge>}
+            {!enc && pj.escala==="nao" && <Badge tone="violet">ADM · fora da escala</Badge>}
           </div>
           <div className="flex items-center justify-between mt-3">
             <Badge tone={tone}><Icon d={I.sign} className="w-3 h-3"/>{st}</Badge>
@@ -7233,6 +7241,9 @@ function PrestadoresPJ(){
           </div>
           <div className="flex gap-2 mt-4">
             {can("documentos") && <Btn size="sm" icon={I.doc} onClick={()=>setGerarPj(pjAtual)}>Gerar contrato</Btn>}
+            {can("colaboradores") && (pjAtual.escala==="nao"
+              ? <Btn size="sm" variant="ghost" icon={I.calendar||I.grid} aria-label="Colocar na escala" onClick={()=>{ salvarPj({...pjAtual, escala:pjAtual.escalaAntes||"6x1"}); toast(pjAtual.nome.split(" ")[0]+" volta a poder entrar na escala (inclua na casa pela Escala)"); }}>Colocar na escala</Btn>
+              : <Btn size="sm" variant="ghost" icon={I.x} aria-label="Tirar da escala" onClick={()=>{ if(!confirm("Tirar "+pjAtual.nome+" da escala (PJ administrativo)? O dossiê, a pasta e os pagamentos continuam normalmente.")) return; salvarPj({...pjAtual, escalaAntes:pjAtual.escala||"6x1", escala:"nao"}); toast(pjAtual.nome.split(" ")[0]+" saiu da escala — pagamentos e dossiê continuam"); }}>Tirar da escala (ADM)</Btn>)}
             {can("colaboradores") && <Btn size="sm" variant="soft" icon={I.edit} onClick={()=>setForm(pjAtual)}>Editar dados</Btn>}
             {can("colaboradores") && (pjAtivoHoje(pjAtual)
               ? <Btn size="sm" variant="ghost" icon={I.logout} onClick={()=>setEncerrar({data:hojeStr(),motivo:""})}>Desligar / encerrar contrato</Btn>
