@@ -727,10 +727,12 @@ function folgaPelaRegra(p,ds){ const wd=wdDe(ds); const g=grupoFolgaDe(p,"clt");
   if(Array.isArray(p.folgaDias)&&p.folgaDias.length) return p.folgaDias.map(Number).includes(wd);
   const base=p.folgaDia==null?6:Number(p.folgaDia); const esc=p.escala||"6x1";
   if(esc==="5x2"||esc==="6x2") return wd===base||wd===(base+1)%7; if(esc==="12x36") return false; return wd===base; }
-// Ajustes por data (folga marcada no dia, troca) valem para o VT/dias previstos SÓ nas datas em que a pessoa aparece no ajuste;
-// datas ajustadas antes de a pessoa entrar na escala (sem ela) continuam lendo o padrão semanal.
-function ovDaPessoa(escalaOv, pid, tipo){ const out={}; const t=tipo||"clt";
-  Object.keys(escalaOv||{}).forEach(uid=>{ const u=escalaOv[uid]||{}; Object.keys(u).forEach(ds=>{ if((u[ds]||[]).some(a=>String(a.pid)===String(pid)&&a.tipo===t)){ (out[uid]=out[uid]||{})[ds]=u[ds]; } }); });
+// Ajustes por data (folga marcada no dia, troca, tirar do dia) valem para o VT/dias previstos exatamente como a grade mostra:
+//  • de HOJE em diante (escala futura do mês inteiro) o ajuste do dia vale sempre — quem entra na escala já é incluído
+//    nos dias futuros ajustados, então ausência = não escalado naquele dia;
+//  • datas que já passaram valem quando a pessoa aparece no ajuste; ajustes antigos sem ela seguem o padrão semanal.
+function ovDaPessoa(escalaOv, pid, tipo, desde){ const out={}; const t=tipo||"clt"; const hj=desde||hojeStr();
+  Object.keys(escalaOv||{}).forEach(uid=>{ const u=escalaOv[uid]||{}; Object.keys(u).forEach(ds=>{ if(ds>=hj || (u[ds]||[]).some(a=>String(a.pid)===String(pid)&&a.tipo===t)){ (out[uid]=out[uid]||{})[ds]=u[ds]; } }); });
   return out; }
 function diasTrabalhoNoPeriodo(p,ini,fim,escala,escalaOv,lista){
   const naEscala = p && p.id!=null && p.unidade!=null && Object.values((escala||{})[p.unidade]||{}).some(arr=>(arr||[]).some(a=>String(a.pid)===String(p.id)&&a.tipo==="clt"));
@@ -884,8 +886,8 @@ function calcFolhaLinha(c, ctx){
   if(vtDiaCad>0){
     vtDia=vtDiaCad;
     // VT é pago ADIANTADO no início do mês: dias de trabalho PREVISTOS pela escala semanal da pessoa (folgas fora),
-    // da admissão (ou dia 01) ao fim do contrato (ou último dia) — proporcional. Ajustes por data (ex.: folga de 24, 25 e 31/12
-    // marcada na grade) valem quando a pessoa está no ajuste do dia; datas ajustadas antes de ela entrar seguem o padrão (ovDaPessoa).
+    // da admissão (ou dia 01) ao fim do contrato (ou último dia) — proporcional. Ajustes por data da escala futura (ex.: folga de 24, 25 e 31/12
+    // marcada na grade) valem para o mês inteiro, como a grade mostra (ovDaPessoa).
     // Faltas do mês são descontadas no VT do mês SEGUINTE (descVTFaltas abaixo).
     vtDias = faltasCtx ? diasTrabalhoNoPeriodo(c,faltasCtx.ini,faltasCtx.fim,faltasCtx.escala,ovDaPessoa(faltasCtx.escalaOv,c.id),vtDatas) : 0;
     if(porDia){ vtDias=porDia.vtDias; }   // sem registro: VT só dos dias trabalhados
@@ -4743,6 +4745,17 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       return { vtDia, dias, bruto: mc&&mc.vt ? r2(vtDia*dias) : r2(v.vt||0), faltasQtd:Number(v.vtFaltasAnt)||0, faltasValor:r2(v.vtFaltasValor||0), faltasDatas:v.vtFaltasAntDatas||[], mesAnt:v.vtMesAnt||"",
         datas:v.vtDatas||[], manual:!!(l.editado), manualVt:!!(mc&&mc.vt), previstoCalc:r2(l.previstoOrig), pix:r.pix||l.pix||"", tipoPix:r.tipoPix||"", banco:r.banco||"", vinc:r.vinculo==="fixo"?"Freela Fixo":"CLT" }; };
     const sitTxt=(l)=> l.aMais>0 ? ("Pago a mais "+fmtBRL(l.aMais)+(l.abatidoSal?" · abatido no salário deste mês":l.creditoPara?" · desconto em "+fmtCompetencia(l.creditoPara):"")) : l.saldo>0.009 ? (l.pago>0?"Falta "+fmtBRL(l.saldo):"A pagar") : "Pago";
+    // VT semana a semana (segunda a domingo, só os dias do mês dentro do contrato): dias de trabalho na escala × folgas/sem escala
+    const semanasVT=(l)=>{ const x=info(l); const r=l.ref||{}; if(!ini||!fim) return [];
+      const a=r.admissao&&r.admissao>ini?r.admissao:ini; const fc=r.fimContrato||(r.demissao&&r.demissao.data)||""; const b=fc&&fc<fim?fc:fim; if(a>b) return [];
+      const trab=new Set(x.datas); const out=[]; let cur=null;
+      datasEntre(a,b).forEach(ds=>{ const seg=ymd(addDias(new Date(ds+"T12:00:00"),-wdDe(ds))); if(!cur||cur.seg!==seg){ cur={seg,de:ds,ate:ds,trab:[],folga:[]}; out.push(cur); }
+        cur.ate=ds; (trab.has(ds)?cur.trab:cur.folga).push(ds); });
+      return out; };
+    const semTxt=(w)=> "Semana "+dd(w.de)+" a "+dd(w.ate)+": "+w.trab.length+" dia(s) de VT"+(w.folga.length?" · folga/sem escala: "+w.folga.map(ds=>dd(ds)+" "+WD[wdDe(ds)]).join(", "):" · sem folga");
+    const faltasAntTxt=(l)=>{ const x=info(l); const m=x.mesAnt||mesAnteriorDe(ini||hojeStr())[0].slice(0,7);
+      return x.faltasQtd>0 ? "Faltas de "+fmtCompetencia(m)+" a descontar: "+x.faltasQtd+" ("+x.faltasDatas.map(ds=>dd(ds)+" "+WD[wdDe(ds)]).join(", ")+") × "+fmtBRL(x.vtDia)+" = − "+fmtBRL(x.faltasValor)
+        : "Faltas de "+fmtCompetencia(m)+": nenhuma — nada a descontar."; };
     const [abr,setAbr]=[vtAberto,setVtAberto];
     const tot={ bruto:r2(vts.reduce((s,l)=>s+info(l).bruto,0)), faltas:r2(vts.reduce((s,l)=>s+info(l).faltasValor,0)), cred:r2(vts.reduce((s,l)=>s+(l.cred||0),0)), prev:soma(vts,"previsto"), pago:soma(vts,"pago"), falta:r2(vts.reduce((s,l)=>s+Math.max(0,l.saldo),0)), amais:r2(vts.reduce((s,l)=>s+(l.aMais||0),0)) };
     const porque=(l)=>{ const x=info(l); const partes=[];
@@ -4764,6 +4777,9 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       const wd=wb.addWorksheet("Dias contados"); wd.addRow(["Colaborador","Data","Dia","Tipo"]).font={bold:true};
       vts.forEach(l=>{ const x=info(l); x.datas.forEach(ds=>wd.addRow([l.nome,fmtDataBR(ds),WD[wdDe(ds)],"dia de trabalho na escala (VT)"])); x.faltasDatas.forEach(ds=>wd.addRow([l.nome,fmtDataBR(ds),WD[wdDe(ds)],"falta do mês anterior (desconta)"])); });
       wd.columns.forEach((c,i)=>{ c.width=i===0?30:22; });
+      const wsS=wb.addWorksheet("Semana a semana"); wsS.addRow(["Colaborador","Semana","Dias de VT","Folgas / sem escala","Faltas do mês anterior (desconta)"]).font={bold:true};
+      vts.forEach(l=>{ const x=info(l); if(x.manualVt||!(x.vtDia>0)) return; semanasVT(l).forEach((w,i)=>wsS.addRow([l.nome,dd(w.de)+" a "+dd(w.ate),w.trab.length,w.folga.map(ds=>dd(ds)+" "+WD[wdDe(ds)]).join(", "),i===0?(x.faltasQtd>0?x.faltasQtd+" ("+x.faltasDatas.map(dd).join(", ")+")":"nenhuma"):""])); });
+      wsS.columns.forEach((c,i)=>{ c.width=i===0?30:i===3?50:i===4?36:16; });
       const wp=wb.addWorksheet("Pagamentos de VT"); wp.addRow(["Colaborador","Pago em","Valor","Forma","Observação"]).font={bold:true};
       vts.forEach(l=>(l.pagos||[]).forEach(p=>{ const r=wp.addRow([l.nome,fmtDataBR(p.data),Number(p.valor)||0,p.forma||"",p.obs||""]); r.getCell(3).numFmt=fmt; }));
       wp.columns.forEach((c,i)=>{ c.width=i===0?30:i===4?50:16; });
@@ -4781,6 +4797,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
           txt(l.nome.slice(0,30),X[0],y,{bold:true,size:8.5}); dir(fmtBRL(x.vtDia),X[1]+40,y); dir(String(x.dias),X[2]+50,y); dir(fmtBRL(x.bruto),X[3]+50,y); dir(x.faltasValor?"-"+fmtBRL(x.faltasValor):"-",X[4]+50,y,{cor:x.faltasValor?C.verm:C.txt}); dir(l.cred?"-"+fmtBRL(l.cred):"-",X[5]+50,y,{cor:l.cred?C.roxo:C.txt});
           dir(fmtBRL(l.previsto),X[6]+50,y,{bold:true}); dir(l.pago?fmtBRL(l.pago):"-",X[7]+50,y); dir(l.aMais>0?"+"+fmtBRL(l.aMais):fmtBRL(Math.max(0,l.saldo)),X[8]+50,y,{bold:true,cor:l.aMais>0?C.roxo:l.saldo>0.009?C.verm:C.txt}); txt(sitTxt(l).slice(0,32),X[9],y,{size:7});
           y-=11; linhasWhy.forEach(w=>{ txt(w,X[0]+10,y,{size:7,cor:C.cinza}); y-=9; });
+          if(!x.manualVt && x.vtDia>0) semanasVT(l).forEach(w=>{ quebra(semTxt(w),W-2*M-20,6.5).forEach(t=>{ if(y<36) nova(); txt(t,X[0]+10,y,{size:6.5,cor:C.cinza}); y-=8; }); });
           if(x.datas.length){ const dl=quebra("Dias contados: "+x.datas.map(dd).join(", "),W-2*M-20,6.5); dl.forEach(w=>{ if(y<36) nova(); txt(w,X[0]+10,y,{size:6.5,cor:C.cinza}); y-=8; }); }
           pg.drawLine({start:{x:M,y:y+3},end:{x:W-M,y:y+3},thickness:0.4,color:C.claro}); y-=6; });
         y-=8; if(y<60) nova(); pg.drawRectangle({x:M,y:y-8,width:W-2*M,height:22,color:C.esc});
@@ -4818,6 +4835,9 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
           ab && <tr key={l.k+"-pq"} className="bg-slate-50/70"><td/><td colSpan={11} className="px-3 py-3 text-xs text-slate-700" aria-label={"Por que VT "+l.nome}>
             <div className="font-bold text-slate-800 mb-1">Por que este valor</div>
             <ul className="list-disc pl-5 space-y-0.5">{porque(l).map((w,i)=><li key={i}>{w}</li>)}</ul>
+            {!x.manualVt && x.vtDia>0 && semanasVT(l).length>0 && <div className="mt-2" aria-label={"Semanas VT "+l.nome}><b>Semana a semana (escala do mês, folgas fora):</b>
+              <ul className="mt-0.5 space-y-0.5">{semanasVT(l).map(w=><li key={w.seg} className={cx("pl-2 border-l-2",w.folga.length?"border-orange-400":"border-emerald-400")}>{semTxt(w)}</li>)}</ul></div>}
+            {!x.manualVt && x.vtDia>0 && <div className={cx("mt-2",x.faltasQtd>0?"text-rose-700 font-semibold":"text-slate-500")} aria-label={"Faltas mês anterior VT "+l.nome}>{faltasAntTxt(l)}</div>}
             {x.datas.length>0 && <div className="mt-2"><b>Dias contados ({x.datas.length}):</b> {x.datas.map(ds=>dd(ds)+" "+WD[wdDe(ds)]).join(" · ")}</div>}
             {(l.pagos||[]).length>0 && <div className="mt-1"><b>Pagamentos:</b> {l.pagos.map(p=>fmtBRL(Number(p.valor)||0)+" em "+fmtDataBR(p.data)+(p.forma?" ("+p.forma+")":"")).join(" · ")}</div>}
             <div className="mt-1"><b>Pix:</b> {x.pix||"sem Pix no cadastro"}{x.banco?" · "+x.banco:""}</div>
