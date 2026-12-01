@@ -101,6 +101,12 @@
   @keyframes fade{ from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:none;} }
   .tick{ animation:pulse 2s ease-in-out infinite; }
   @keyframes pulse{ 0%,100%{opacity:1;} 50%{opacity:.45;} }
+  /* faixa piscando devagar: falta (vermelha) e atestado (azul) no ponto por período */
+  .pisca-falta{ animation:piscaFalta 2.6s ease-in-out infinite; }
+  .pisca-atestado{ animation:piscaAtest 2.6s ease-in-out infinite; }
+  @keyframes piscaFalta{ 0%,100%{ background-color:#fee2e2; } 50%{ background-color:#fecaca; } }
+  @keyframes piscaAtest{ 0%,100%{ background-color:#e0f2fe; } 50%{ background-color:#bae6fd; } }
+  @media (prefers-reduced-motion: reduce){ .pisca-falta{ animation:none; background-color:#fee2e2; } .pisca-atestado{ animation:none; background-color:#e0f2fe; } }
   .live-dot{ animation:live 1.4s ease-in-out infinite; }
   @keyframes live{ 0%,100%{ box-shadow:0 0 0 0 rgba(16,185,129,.6);} 70%{ box-shadow:0 0 0 8px rgba(16,185,129,0);} }
   .slide-in{ animation:slidein .4s cubic-bezier(.2,.8,.2,1) both; }
@@ -652,6 +658,9 @@ const grupoFolgaDe=(p,tipo)=>{ if(!p) return null; if(p.grupoFolga&&GRUPOS_FOLGA
   if((tipo==="clt"||tipo==="pj") && (p.escala||"6x1")==="6x1" && (p.folgaDia==null||Number(p.folgaDia)===6)) return "preto"; return null; };
 // a pessoa (do grupo 6x2) está de folga nesta data?
 const folgaRodizioNaData=(g,ds)=>{ const G=GRUPOS_FOLGA[g]; if(!G||!G.ancora) return null; const n=G.ciclo||8; const r=(((_diaNum(ds)-_diaNum(G.ancora))%n)+n)%n; return (G.offs||[0,1]).includes(r); };
+// Atestado: cobre da data inicial até "ate" (vários dias). Recusado pelo gestor não abona; pendente já abona (o gestor pode recusar).
+const atestadoCobre=(a,ds)=> !!a && a.status!=="recusado" && !!a.data && ds>=a.data && ds<=(a.ate||a.data);
+const atestadoDiasLista=(a)=> (a&&a.data) ? datasEntre(a.data, a.ate&&a.ate>=a.data?a.ate:a.data) : [];
 const VIGENCIA={ map:{} };
 const chaveVig=(tipo,pid)=> (tipo||"clt")+"-"+String(pid);
 const vigenciaDe=(p,tipo)=> tipo==="pj"
@@ -699,7 +708,7 @@ function faltasAutoDe(pessoa, ctx){
   const cpf=soDigitos(pessoa.cpf||"");
   const casa=(pessoa.id!=null)?String(pessoa.id):null;
   const teveEntrada=(ds)=> (registros||[]).some(r=> r.acao==="Entrada" && ((r.data===ds)||(r.dia===ds)) && ((r.pid!=null&&String(r.pid)===casa)||(cpf&&r.cpf&&soDigitos(r.cpf)===cpf)||r.nome===pessoa.nome) );
-  const abonado=(ds)=> (atestados||[]).some(a=> a.data===ds && ((a.pid!=null&&String(a.pid)===casa)||(cpf&&a.cpf&&soDigitos(a.cpf)===cpf)) );
+  const abonado=(ds)=> (atestados||[]).some(a=> atestadoCobre(a,ds) && ((a.pid!=null&&String(a.pid)===casa)||(cpf&&a.cpf&&soDigitos(a.cpf)===cpf)) );
   const dias=[];
   datasEntre(ini,fim).forEach(ds=>{
     if(ds>hoje) return;                                    // dia futuro nunca é falta
@@ -950,7 +959,7 @@ const escalaInicial = () => {
 // Esses documentos não têm o campo "ts" (é guardado como "_ts"), então NÃO aparecem na lista de
 // ajustes de ponto, que é ordenada por "ts".
 const COL_HOSPEDEIRA="ajustes";
-const COL_VIRTUAL={ arquivos:["arq_","arquivo"], arquivos_partes:["arqp_","arquivo_parte"], acessosColab:["pin_","pin"], convites:["conv_","convite"], termos:["ter_","termo_pedido"], entregas:["ent_","entrega"], assinaturas:["ass_","assinatura_env"], assinaturas_provas:["assp_","assinatura_prova"], notas:["nf_","nota_fiscal"], candidatos:["cand_","candidato"], pontoIdx:["pidx_","ponto_indice"] };
+const COL_VIRTUAL={ arquivos:["arq_","arquivo"], arquivos_partes:["arqp_","arquivo_parte"], acessosColab:["pin_","pin"], convites:["conv_","convite"], termos:["ter_","termo_pedido"], entregas:["ent_","entrega"], assinaturas:["ass_","assinatura_env"], assinaturas_provas:["assp_","assinatura_prova"], notas:["nf_","nota_fiscal"], candidatos:["cand_","candidato"], pontoIdx:["pidx_","ponto_indice"], atestadosApp:["atd_","atestado"] };
 const _vEntrada=(nome,data)=>{ const o={...data, _t:COL_VIRTUAL[nome][1]}; if("ts" in o){ o._ts=o.ts; delete o.ts; } return o; };
 const _vSaida=(data)=>{ const o={...(data||{})}; if("_ts" in o){ o.ts=o._ts; delete o._ts; } delete o._t; return o; };
 function nCol(nome){
@@ -1309,20 +1318,23 @@ function useRegistrosPub(){
 }
 // Coleção PÚBLICA de atestados enviados pelo colaborador (sem login) → vão para o dossiê em tempo real.
 function useAtestados(){
-  const [items,setItems]=useState([]);
+  // Duas origens: a coleção antiga "atestados" (pode estar bloqueada nas regras do banco) e a nova, guardada
+  // dentro de "ajustes" (que o banco já libera para o colaborador gravar sem login).
+  const [antigos,setAntigos]=useState([]); const [novos,setNovos]=useState([]);
   useEffect(()=>{
-    const db=window.__WPDB; if(!db) return;
-    try{
-      return tCol("atestados").orderBy("ts","desc").limit(500).onSnapshot(function(snap){
-        const arr=[]; snap.forEach(function(d){ const x=d.data()||{}; arr.push({...x, id:d.id, _docId:d.id}); });
-        setItems(arr);
-      }, function(){});
-    }catch(e){}
+    const db=window.__WPDB; if(!db) return; const offs=[];
+    try{ offs.push(tCol("atestados").orderBy("ts","desc").limit(500).onSnapshot(function(snap){
+        const arr=[]; snap.forEach(function(d){ const x=d.data()||{}; arr.push({...x, id:d.id, _docId:d.id}); }); setAntigos(arr); }, function(){})); }catch(e){}
+    try{ offs.push(nCol("atestadosApp").onSnapshot(function(snap){
+        const arr=[]; snap.forEach(function(d){ const x=d.data()||{}; arr.push({...x, id:d.id, _docId:d.id, _v:true}); }); setNovos(arr); }, function(){})); }catch(e){}
+    return ()=>offs.forEach(f=>{ try{ f&&f(); }catch(e){} });
   },[]);
-  const add=(obj)=>{ const db=window.__WPDB; if(!db) return Promise.reject(new Error("sem-banco")); return tCol("atestados").add(obj); };
-  return [items,{add}];
+  const items=useMemo(()=>[...novos,...antigos].sort((a,b)=>(Number(b.ts)||0)-(Number(a.ts)||0)),[novos,antigos]);
+  const add=(obj)=>{ const db=window.__WPDB; if(!db) return Promise.reject(new Error("sem-banco")); return nCol("atestadosApp").doc().set(obj); };
+  const update=(a,patch)=>{ const db=window.__WPDB; if(!db) return Promise.reject(new Error("sem-banco"));
+    return a._v ? nCol("atestadosApp").doc(a._docId).set(patch,{merge:true}) : tCol("atestados").doc(a._docId).set(patch,{merge:true}); };
+  return [items,{add,update}];
 }
-// Coleção PÚBLICA de solicitações de AJUSTE de ponto (colaborador pede sem login; gestor aprova/recusa).
 function useAjustes(){
   const [items,setItems]=useState([]);
   useEffect(()=>{
@@ -1380,6 +1392,7 @@ function StoreProvider({children}) {
   },[cadPronto, cadAuto]); // eslint-disable-line
   const [atestados,atestadosOps]=useAtestados();
   const enviarAtestado=(obj)=>{ if(window.__WPDB) return atestadosOps.add(obj); return Promise.resolve(); };
+  const resolverAtestado=(a,patch)=>atestadosOps.update(a,patch);
   const [ajustes,ajustesOps]=useAjustes();
   const enviarAjuste=(obj)=>{ if(window.__WPDB) return ajustesOps.add(obj); return Promise.resolve(); };
   const resolverAjuste=(docId,patch)=>ajustesOps.update(docId,patch);
@@ -1854,7 +1867,7 @@ function StoreProvider({children}) {
 
   const value={ unidades:unidadesVis,salvarUnidade,excluirUnidade, clts:cltsVis,freelas:freelasVis,freelasComPagamentos:freelasPagVis,salvarClt,salvarFreela,excluirColab,cadastrarPublico, anexarDoc,
     escala,setEscala, escalaOv,setEscalaOv, registros:registrosVis,addRegistro, garantirRegistros, pontoHist, freelancerEscaladoHoje, valorFreela, setFreelaAjuste, cltExtraAjuste,setCltExtra, gorjetasCLT,setGorjetaCLT, pagamentosFreela,addPagamentoFreela,removePagamentoFreela, pagamentosCLT,addPagamentoCLT,removePagamentoCLT, faltaDescontoDesde,setFaltaDescontoDesde, feriadosExtras,setFeriadosExtras, vtDiaPagamento,setVtDiaPagamento, cmoConfig,setCmoConfig,
-    cargosFreela,salvarCargoFreela,excluirCargoFreela, atestados,enviarAtestado, ajustes,enviarAjuste,resolverAjuste,
+    cargosFreela,salvarCargoFreela,excluirCargoFreela, atestados,enviarAtestado,resolverAtestado, ajustes,enviarAjuste,resolverAjuste,
     dossie,getDossie,addFalta,addFeedback,addAnexo, perfil,setPerfil, perms,setPerms, can, envContab,setEnvContab, apontContab,setApontContab, contabCfg,setContabCfg, finCfg,setFinCfg, pcmso,setPcmso, cadastrosRS, cadOpsRS:cadOps, criarFreela, escalarNaData, tirarDaData,
     clientes,clienteAtivo,tenantAtual,criarCliente,trocarCliente,
     acesso,donos,setDonos,acessos,acessosOps,
@@ -2304,9 +2317,10 @@ function ListaAlertasRH({alertas, onIr, compacto}){
           <Btn size="sm" variant="ghost" className="text-rose-600" icon={I.logout} onClick={()=>naoSeguir(a)}>{a.determinado?"Encerrar no término":"Não seguir (demitir)"}</Btn></>}
       </div></div>; })}</div>; }
 function SinoAlertas({ajustesPend, irPara}){
-  const { clts, pagamentosCLT } = useStore(); const [aberto,setAberto]=useState(false);
+  const { clts, pagamentosCLT, atestados } = useStore(); const [aberto,setAberto]=useState(false);
   const alertas=useMemo(()=>alertasRHDe(clts,pagamentosCLT),[clts,pagamentosCLT]);
-  const total=ajustesPend+alertas.length;
+  const atPend=(atestados||[]).filter(a=>a.status==="pendente").length;
+  const total=ajustesPend+atPend+alertas.length;
   const ir=(v)=>{ setAberto(false); irPara(v); };
   return <div className="relative">
     <button onClick={()=>setAberto(o=>!o)} aria-label="Notificações" title={total?total+" notificação(ões)":"Sem pendências"} className="relative w-9 h-9 rounded-xl bg-white border border-slate-200 grid place-items-center text-slate-500 hover:bg-slate-50"><Icon d={I.bell} className="w-4 h-4"/>{total>0 && <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold grid place-items-center">{total}</span>}</button>
@@ -2314,6 +2328,7 @@ function SinoAlertas({ajustesPend, irPara}){
       <div className="absolute right-0 mt-2 z-40 w-[min(92vw,420px)] max-h-[75vh] overflow-auto bg-white rounded-2xl shadow-2xl border border-slate-200 p-3" role="dialog" aria-label="Painel de notificações">
         <div className="font-bold text-slate-900 mb-1">Notificações</div>
         <button onClick={()=>ir("ajustes")} className="w-full flex items-center gap-2 p-2 rounded-xl hover:bg-slate-50 text-left"><Icon d={I.edit} className="w-4 h-4 text-amber-600"/><span className="flex-1 text-sm text-slate-700">{ajustesPend?<><b>{ajustesPend}</b> ajuste(s) de ponto aguardando aprovação</>:"Nenhum ajuste de ponto pendente"}</span><Icon d={I.arrow} className="w-3.5 h-3.5 text-slate-400"/></button>
+        <button onClick={()=>{ window.__wpAtestados=true; ir("ajustes"); }} className="w-full flex items-center gap-2 p-2 rounded-xl hover:bg-slate-50 text-left" aria-label="Atestados aguardando"><Icon d={I.doc} className="w-4 h-4 text-sky-600"/><span className="flex-1 text-sm text-slate-700">{atPend?<><b>{atPend}</b> atestado(s) aguardando conferência</>:"Nenhum atestado aguardando"}</span><Icon d={I.arrow} className="w-3.5 h-3.5 text-slate-400"/></button>
         <div className="text-[11px] font-bold text-slate-400 uppercase mt-2 px-1">Alertas de RH ({alertas.length})</div>
         <ListaAlertasRH alertas={alertas} onIr={ir}/>
       </div></>}
@@ -2764,7 +2779,9 @@ function HistoricoPontoDia({ambiente, casa}){
         datas.forEach(data=>{ if(c.admissao&&data<c.admissao) return; if(c.fimContrato&&data>c.fimContrato) return;
           const rr=regsDe(c,data); const aloc=c.unidade!=null?diaEscala(escala,escalaOv,c.unidade,data,wdDe(data)).find(a=>String(a.pid)===String(c.id)&&a.tipo==="clt"):null;
           const escalado=!!(aloc&&aloc.turno!=="folga"); const ehFolga=!!(aloc&&aloc.turno==="folga");
-          if(!rr.length && !escalado && !ehFolga) return;
+          const ehAtest=(atestados||[]).some(a=>atestadoCobre(a,data)&&((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf))))
+            || ((getDossie&&getDossie("clt-"+c.id).faltas)||[]).some(f=>f.tipo==="atestado"&&f.data===data);
+          if(!rr.length && !escalado && !ehFolga && !ehAtest) return;
           const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(c.unidade,unidades);
           if(casaNome && casaP!==casaNome && String(c.unidade)!==String(casa)) return;
           const j=jornadaDoDia(rr,null); let d=null;
@@ -2772,24 +2789,25 @@ function HistoricoPontoDia({ambiente, casa}){
           const ext50=d?(d.ext50||0):0, ext100=d?(d.ext100||0):0, not=d?(d.notLeg||0):0;
           const ini0=(()=>{ const m=/(\d{1,2}):(\d{2})/.exec(String((aloc&&aloc.h)||c.horaEntrada||"")); return m?Number(m[1])*60+Number(m[2]):null; })();
           let atraso=0; if(j.ent!=null&&ini0!=null&&escalado){ let dif=Math.round(j.ent/60)%1440-ini0; if(dif< -720) dif+=1440; if(dif>10 && dif<=180) atraso=dif; }   // mais de 3h depois = troca de turno, não atraso
-          const sit=!rr.length?(ehFolga?"Folga":"Falta (escalado sem ponto)"):j.estado==="fim"?(aloc&&aloc.turno==="folga"?"Completo · folga trabalhada":d&&d.feriado?"Completo · feriado":"Completo"):"Incompleto (sem saída)";
+          const atestSo=ehAtest&&!rr.length&&!ehFolga;   // atestado num dia sem ponto: abonado, não é falta
+          const sit=!rr.length?(ehFolga?"Folga":atestSo?"Atestado (abonado)":"Falta (escalado sem ponto)"):j.estado==="fim"?(aloc&&aloc.turno==="folga"?"Completo · folga trabalhada":d&&d.feriado?"Completo · feriado":"Completo"):"Incompleto (sem saída)";
           out.push({k:"c"+c.id+data, pk:"c"+c.id, data, nome:c.nome, cargo:c.cargo||"", casa:casaP, previsto:!aloc?"fora da escala":aloc.turno==="folga"?"folga":(aloc.h||aloc.turno), ent:j.ent, pausa:j.pausas&&j.pausas[0], sai:j.sai, trab:Math.round(j.trab/60), pausaMin:Math.round(j.pausa/60),
-            ext50, ext100, not, atraso, sit, folga:ehFolga, falta:!rr.length&&!ehFolga, semPonto:!rr.length, completo:j.estado==="fim", ajuste:rr.some(r=>r.ajuste||r.lancadoGestor) }); }); });
+            ext50, ext100, not, atraso, sit, folga:ehFolga, atestado:atestSo, falta:!rr.length&&!ehFolga&&!atestSo, semPonto:!rr.length, completo:j.estado==="fim", ajuste:rr.some(r=>r.ajuste||r.lancadoGestor) }); }); });
     } else {
       (freelas||[]).forEach(f=>{ datas.forEach(data=>{ const rr=regsDe(f,data); if(!rr.length) return; const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(f.unidade,unidades); if(casaNome && casaP!==casaNome) return;
         const j=jornadaDoDia(rr,null);
         out.push({k:"f"+f.id+data, pk:"f"+f.id, data, nome:f.nome, cargo:f.cargo||"Freelancer", casa:casaP, previsto:"", ent:j.ent, pausa:j.pausas&&j.pausas[0], sai:j.sai, trab:Math.round(j.trab/60), pausaMin:Math.round(j.pausa/60), ext50:0, ext100:0, not:0, atraso:0,
           sit:j.estado==="fim"?"Completo":"Incompleto (sem saída)", completo:j.estado==="fim", valor:valorFreela?valorFreela(f):null }); }); });
     }
-    return out.sort((a,b)=>a.data.localeCompare(b.data)||String(a.nome).localeCompare(b.nome)); },[clts,freelas,registros,pontoHist,ini,fim,casa,ambiente,escala,escalaOv,atestados,cltExtraAjuste]); // eslint-disable-line
-  const FILTROS=ehFree?[["","Todos os dias"],["inc","Sem saída"]]:[["","Todos os dias"],["extra","Com hora extra"],["not","Com adicional noturno"],["falta","Faltas"],["atraso","Atrasos"],["folga","Folgas"],["inc","Sem saída"]];
-  const passa=(x)=> so==="extra"?x.ext50+x.ext100>0 : so==="not"?x.not>0 : so==="falta"?x.falta : so==="atraso"?x.atraso>0 : so==="folga"?x.folga : so==="inc"?(!x.semPonto&&!x.completo) : true;
+    return out.sort((a,b)=>a.data.localeCompare(b.data)||String(a.nome).localeCompare(b.nome)); },[clts,freelas,registros,pontoHist,ini,fim,casa,ambiente,escala,escalaOv,atestados,cltExtraAjuste,getDossie]); // eslint-disable-line
+  const FILTROS=ehFree?[["","Todos os dias"],["inc","Sem saída"]]:[["","Todos os dias"],["extra","Com hora extra"],["not","Com adicional noturno"],["falta","Faltas"],["atestado","Atestados"],["atraso","Atrasos"],["folga","Folgas"],["inc","Sem saída"]];
+  const passa=(x)=> so==="extra"?x.ext50+x.ext100>0 : so==="not"?x.not>0 : so==="falta"?x.falta : so==="atestado"?x.atestado : so==="atraso"?x.atraso>0 : so==="folga"?x.folga : so==="inc"?(!x.semPonto&&!x.completo) : true;
   const vis=linhas.filter(x=>bate(x.nome) && passa(x));
   const S2=(arr,k)=>arr.reduce((s2,x)=>s2+(Number(x[k])||0),0);
-  const tot={ trab:S2(vis,"trab"), e50:S2(vis,"ext50"), e100:S2(vis,"ext100"), not:S2(vis,"not"), diasExtra:vis.filter(x=>x.ext50+x.ext100>0).length, diasNot:vis.filter(x=>x.not>0).length, faltas:vis.filter(x=>x.falta).length, atrasos:vis.filter(x=>x.atraso>0).length, atrasoMin:S2(vis,"atraso"), inc:vis.filter(x=>!x.semPonto&&!x.completo).length, folgas:vis.filter(x=>x.folga).length };
+  const tot={ trab:S2(vis,"trab"), e50:S2(vis,"ext50"), e100:S2(vis,"ext100"), not:S2(vis,"not"), diasExtra:vis.filter(x=>x.ext50+x.ext100>0).length, diasNot:vis.filter(x=>x.not>0).length, faltas:vis.filter(x=>x.falta).length, atrasos:vis.filter(x=>x.atraso>0).length, atrasoMin:S2(vis,"atraso"), inc:vis.filter(x=>!x.semPonto&&!x.completo).length, folgas:vis.filter(x=>x.folga).length, atestados:vis.filter(x=>x.atestado).length };
   // visão por colaborador (totais do período)
   const porPessoa=Object.values(vis.reduce((m,x)=>{ const p=m[x.pk]||(m[x.pk]={pk:x.pk,nome:x.nome,cargo:x.cargo,casas:new Set(),dias:0,trab:0,ext50:0,ext100:0,not:0,diasExtra:[],diasNot:[],faltas:[],atrasos:[],atrasoMin:0,inc:0,valor:0});
-    p.casas.add(x.casa); if(x.folga) p.folgas=(p.folgas||[]).concat(x.data); if(!x.semPonto){ p.dias++; p.trab+=x.trab; } p.ext50+=x.ext50; p.ext100+=x.ext100; p.not+=x.not; if(x.ext50+x.ext100>0) p.diasExtra.push(x.data); if(x.not>0) p.diasNot.push(x.data); if(x.falta) p.faltas.push(x.data); if(x.atraso>0){ p.atrasos.push(x.data); p.atrasoMin+=x.atraso; } if(!x.semPonto&&!x.completo) p.inc++; if(x.valor) p.valor+=x.valor; return m; },{})).sort((a,b)=>String(a.nome).localeCompare(b.nome));
+    p.casas.add(x.casa); if(x.folga) p.folgas=(p.folgas||[]).concat(x.data); if(x.atestado) p.atests=(p.atests||[]).concat(x.data); if(!x.semPonto){ p.dias++; p.trab+=x.trab; } p.ext50+=x.ext50; p.ext100+=x.ext100; p.not+=x.not; if(x.ext50+x.ext100>0) p.diasExtra.push(x.data); if(x.not>0) p.diasNot.push(x.data); if(x.falta) p.faltas.push(x.data); if(x.atraso>0){ p.atrasos.push(x.data); p.atrasoMin+=x.atraso; } if(!x.semPonto&&!x.completo) p.inc++; if(x.valor) p.valor+=x.valor; return m; },{})).sort((a,b)=>String(a.nome).localeCompare(b.nome));
   const dm=(d)=>d.slice(8)+"/"+d.slice(5,7); const WD=["seg","ter","qua","qui","sex","sáb","dom"];
   const rotPer=ini===fim?fmtDataBR(ini):fmtDataBR(ini)+" a "+fmtDataBR(fim);
   const exportar=()=>{ const q=(v)=>'"'+String(v??"").replace(/"/g,'""')+'"'; let cab, rows;
@@ -2817,6 +2835,7 @@ function HistoricoPontoDia({ambiente, casa}){
       {!ehFree && <Badge tone={tot.diasExtra?"green":"slate"}>{tot.diasExtra} dia(s) com hora extra{tot.e50?" · 50%: "+fmtHoras(tot.e50):""}{tot.e100?" · 100%: "+fmtHoras(tot.e100):""}</Badge>}
       {!ehFree && <Badge tone={tot.diasNot?"violet":"slate"}>{tot.diasNot} dia(s) com adicional noturno{tot.not?" · "+fmtHoras(tot.not):""}</Badge>}
       {!ehFree && tot.faltas>0 && <Badge tone="red">{tot.faltas} falta(s)</Badge>}
+      {!ehFree && tot.atestados>0 && <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700">{tot.atestados} dia(s) de atestado</span>}
       {!ehFree && tot.atrasos>0 && <Badge tone="amber">{tot.atrasos} atraso(s) · {fmtHoras(tot.atrasoMin)}</Badge>}
       {tot.inc>0 && <Badge tone="amber">{tot.inc} sem saída</Badge>}
       {!ehFree && tot.folgas>0 && <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">{tot.folgas} folga(s)</span>}
@@ -2831,7 +2850,7 @@ function HistoricoPontoDia({ambiente, casa}){
         {ehFree ? <td className="px-3 py-2">{p.valor?<Badge tone="free">{fmtBRL(p.valor)}</Badge>:"—"}</td> : <>
         <td className="px-3 py-2">{p.diasExtra.length?<><Badge tone="green">{p.diasExtra.length} dia(s){p.ext50?" · 50% "+fmtHoras(p.ext50):""}{p.ext100?" · 100% "+fmtHoras(p.ext100):""}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.diasExtra.map(dm).join(", ")}</div></>:<span className="text-xs text-slate-400">Não</span>}</td>
         <td className="px-3 py-2">{p.diasNot.length?<><Badge tone="violet">{p.diasNot.length} dia(s) · {fmtHoras(p.not)}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.diasNot.map(dm).join(", ")}</div></>:<span className="text-xs text-slate-400">Não</span>}</td>
-        <td className="px-3 py-2">{p.faltas.length?<><Badge tone="red">{p.faltas.length}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.faltas.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td>
+        <td className="px-3 py-2">{p.faltas.length?<><Badge tone="red">{p.faltas.length}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.faltas.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}{(p.atests||[]).length>0&&<div className="mt-1"><span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-100 text-sky-700">{p.atests.length} atestado</span><div className="text-[10px] text-sky-700 mt-0.5">{p.atests.map(dm).join(", ")}</div></div>}</td>
         <td className="px-3 py-2">{p.atrasos.length?<><Badge tone="amber">{p.atrasos.length} · {fmtHoras(p.atrasoMin)}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.atrasos.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td>
         <td className="px-3 py-2">{(p.folgas||[]).length?<><span className="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">{p.folgas.length}</span><div className="text-[10px] text-slate-500 mt-0.5">{p.folgas.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td></>}
         <td className="px-3 py-2">{p.inc?<Badge tone="amber">{p.inc}</Badge>:<span className="text-slate-300">—</span>}</td></tr>)}
@@ -2839,8 +2858,8 @@ function HistoricoPontoDia({ambiente, casa}){
     : <table className="w-full text-sm min-w-[980px]">
       <thead className="sticky top-0 z-10"><tr className="text-left text-slate-400 border-b border-slate-100 bg-white">{["Data","Colaborador","Casa","Previsto","Entrada","Intervalo","Saída","Trabalhado",...(ehFree?["Valor"]:["Hora extra","Adic. noturno","Atraso"]),"Situação"].map(h=><th key={h} className={thc}>{h}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-50">
-        {vis.map(x=><tr key={x.k} className={cx(x.folga?"bg-orange-50 hover:bg-orange-100/70":"hover:bg-slate-50/70", x.falta&&"bg-rose-50/40")} aria-label={"Ponto dia "+x.nome}>
-          <td className={cx("px-3 py-2 whitespace-nowrap tabular-nums text-slate-600", x.folga&&"border-l-4 border-orange-400")}>{x.folga && <span className="block text-[11px] font-extrabold uppercase text-orange-600">Folga</span>}{dm(x.data)} <span className="text-[10px] text-slate-400">{WD[wdDe(x.data)]}</span></td>
+        {vis.map(x=><tr key={x.k} className={cx(x.folga?"bg-orange-50 hover:bg-orange-100/70":x.falta?"pisca-falta":x.atestado?"pisca-atestado":"hover:bg-slate-50/70")} aria-label={"Ponto dia "+x.nome} data-marca={x.falta?"falta":x.atestado?"atestado":x.folga?"folga":""}>
+          <td className={cx("px-3 py-2 whitespace-nowrap tabular-nums text-slate-600", x.folga&&"border-l-4 border-orange-400", x.falta&&"border-l-4 border-rose-500", x.atestado&&"border-l-4 border-sky-500")}>{x.folga && <span className="block text-[11px] font-extrabold uppercase text-orange-600">Folga</span>}{x.falta && <span className="block text-[11px] font-extrabold uppercase text-rose-600">Falta</span>}{x.atestado && <span className="block text-[11px] font-extrabold uppercase text-sky-700">Atestado</span>}{dm(x.data)} <span className="text-[10px] text-slate-400">{WD[wdDe(x.data)]}</span></td>
           <td className="px-3 py-2 min-w-[160px]"><div className="font-semibold text-slate-800 leading-tight">{x.nome}</div><div className="text-[11px] text-slate-400">{x.cargo}</div></td>
           <td className="px-3 py-2 text-slate-600">{x.casa}</td>
           <td className="px-3 py-2 text-slate-500 text-xs whitespace-nowrap">{x.previsto||"—"}</td>
@@ -2852,11 +2871,11 @@ function HistoricoPontoDia({ambiente, casa}){
           <td className="px-3 py-2">{x.ext50+x.ext100>0 ? <div className="flex flex-col gap-0.5">{x.ext50>0&&<Badge tone="green">Sim · +{fmtHoras(x.ext50)} (50%)</Badge>}{x.ext100>0&&<Badge tone="amber">Sim · +{fmtHoras(x.ext100)} (100%)</Badge>}</div> : <span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
           <td className="px-3 py-2">{x.not>0?<Badge tone="violet">{fmtHoras(x.not)}</Badge>:<span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
           <td className="px-3 py-2">{x.atraso>0?<Badge tone="red">{x.atraso} min</Badge>:<span className="text-slate-300">—</span>}</td></>}
-          <td className="px-3 py-2">{x.folga&&x.semPonto ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">Folga</span> : <span className="whitespace-nowrap"><Badge tone={x.falta?"red":x.completo?"green":"amber"}>{x.sit}</Badge></span>}{x.ajuste&&<div className="text-[10px] text-slate-400 mt-0.5">com ajuste/lançado pelo gestor</div>}</td>
+          <td className="px-3 py-2">{x.folga&&x.semPonto ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">Folga</span> : x.atestado ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700 whitespace-nowrap">Atestado (abonado)</span> : <span className="whitespace-nowrap"><Badge tone={x.falta?"red":x.completo?"green":"amber"}>{x.sit}</Badge></span>}{x.ajuste&&<div className="text-[10px] text-slate-400 mt-0.5">com ajuste/lançado pelo gestor</div>}</td>
         </tr>)}
         {vis.length===0 && <tr><td colSpan={12} className="px-4 py-8 text-center text-slate-400">{busca||so?"Ninguém com esse filtro no período.":"Nenhum ponto nem escalado no período"+(casaNome?" nesta casa":"")+"."}</td></tr>}
       </tbody></table>}</RolagemX>
-    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 50% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. Linha laranja = folga na escala. A casa é a escolhida nos botões do topo.</div>
+    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 50% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. Linha laranja = folga na escala · vermelha piscando = falta · azul piscando = atestado. A casa é a escolhida nos botões do topo.</div>
   </Card>; }
 function PontoLive() {
   const { registros:registrosAll, clts, freelas, unidades, escala, escalaOv, pontoHist, valorFreela } = useStore();
@@ -3221,7 +3240,7 @@ function PontoKiosk({ mode, onClose }) {
   const [cadEnviando,setCadEnviando]=useState(false);
   const [cadErro,setCadErro]=useState("");
   // Envio de atestado pelo colaborador
-  const [at,setAt]=useState({cpf:"",data:hojeStr(),horas:8,obs:"",arquivo:null,nomeArq:""});
+  const [at,setAt]=useState({cpf:"",data:hojeStr(),dias:1,horas:8,obs:"",arquivo:null,nomeArq:""});
   const [atStatus,setAtStatus]=useState(""); // "" | enviando | ok | erro
   const upAtestado=(file)=>{ if(!file) return; const rd=new FileReader(); rd.onload=async()=>{ const dados=file.type&&file.type.indexOf("image")===0?await compressImg(rd.result):rd.result; setAt(p=>({...p,arquivo:dados,nomeArq:file.name})); }; rd.readAsDataURL(file); };
   const enviarAtestadoColab=async()=>{
@@ -3232,8 +3251,20 @@ function PontoKiosk({ mode, onClose }) {
     if(!pessoa){ setAtStatus("naoencontrado"); return; }
     if(!at.arquivo){ setAtStatus("semarquivo"); return; }
     setAtStatus("enviando");
-    Promise.resolve(enviarAtestado({ pid:String(pessoa.id), cpf:d, nome:pessoa.nome, tipo:"atestado", data:at.data, horas:Number(at.horas)||8, obs:at.obs, anexo:{nome:at.nomeArq,dados:at.arquivo}, ts:new Date().getTime() }))
-      .then(()=>setAtStatus("ok")).catch(()=>setAtStatus("erro"));
+    const nd=Math.min(60,Math.max(1,Math.round(Number(at.dias)||1)));
+    const ate=ymd(addDias(new Date(at.data+"T12:00:00"),nd-1));
+    const tipoP=pessoa.tipo==="free"||mode==="free"?"free":"clt";
+    try{
+      // o documento vai fatiado para a pasta "Atestados" da pessoa (aceita PDF grande); o pedido guarda só a referência
+      let anexo={nome:at.nomeArq};
+      try{ const mt=/^data:([^;,]*)/.exec(at.arquivo||""); const b64=String(at.arquivo||"").split(",")[1]||"";
+        const arqId=await arqSalvar({ nome:"Atestado "+fmtDataBR(at.data)+(nd>1?" a "+fmtDataBR(ate):"")+" - "+(at.nomeArq||"documento"), donoKey:donoKeyDe(tipoP,pessoa.id), donoTipo:tipoP, donoId:String(pessoa.id), donoNome:pessoa.nome||"", cpf:d,
+          pasta:"Atestados", categoria:"atestado", visivelColab:false, autor:"colaborador" }, at.arquivo);
+        anexo={nome:at.nomeArq, arqId, mime:(mt&&mt[1])||"", partes:Math.ceil(b64.length/ARQ_PARTE)};
+      }catch(e){ if(String(at.arquivo||"").length>900000) throw e; anexo={nome:at.nomeArq,dados:at.arquivo}; }   // arquivo pequeno: vai junto do pedido
+      await enviarAtestado({ pid:String(pessoa.id), cpf:d, nome:pessoa.nome, tipoPessoa:tipoP, unidade:pessoa.unidade??null, tipo:"atestado", data:at.data, ate, dias:nd, horas:8, obs:at.obs||"", anexo, status:"pendente", ts:new Date().getTime() });
+      setAtStatus("ok");
+    }catch(e){ console.error(e); setAtStatus(/maior que/i.test(String(e&&e.message))?"grande":"erro"); }
   };
   // ---- Solicitação de AJUSTE de ponto pelo colaborador ----
   const acoesAjuste = mode==="free" ? [["Entrada","Check-in"],["Saída","Checkout"]]
@@ -3480,12 +3511,12 @@ function PontoKiosk({ mode, onClose }) {
             <div className="text-center mb-4">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-sky-500 grid place-items-center text-white mb-2"><Icon d={I.doc} className="w-7 h-7"/></div>
               <h3 className="text-lg font-bold text-slate-900">Enviar atestado</h3>
-              <p className="text-sm text-slate-500">Identifique-se pelo CPF e anexe o atestado. O dia será abonado automaticamente.</p>
+              <p className="text-sm text-slate-500">Identifique-se pelo CPF e anexe o atestado. Informe o 1º dia e quantos dias o médico deu — os dias são abonados e o RH confere.</p>
             </div>
             <Field label="Seu CPF"><Input value={at.cpf} inputMode="numeric" placeholder="000.000.000-00" onChange={e=>{setAt({...at,cpf:e.target.value}); setAtStatus("");}}/></Field>
             <div className="grid grid-cols-2 gap-2 mt-2">
-              <Field label="Data do atestado"><Input type="date" value={at.data} onChange={e=>setAt({...at,data:e.target.value})}/></Field>
-              <Field label="Horas/dia"><Input type="number" value={at.horas} onChange={e=>setAt({...at,horas:Number(e.target.value)})}/></Field>
+              <Field label="1º dia do atestado"><Input type="date" value={at.data} onChange={e=>setAt({...at,data:e.target.value})}/></Field>
+              <Field label="Quantos dias"><Input type="number" min="1" max="60" value={at.dias} aria-label="Quantos dias de atestado" onChange={e=>setAt({...at,dias:e.target.value})}/></Field>
             </div>
             <div className="mt-2">
               <label className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Documento (foto ou PDF)</label>
@@ -3499,6 +3530,7 @@ function PontoKiosk({ mode, onClose }) {
             {atStatus==="naoencontrado" && <div className="mt-3 p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">CPF não encontrado. Faça o cadastro (1º acesso) primeiro.</div>}
             {atStatus==="semarquivo" && <div className="mt-3 p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">Anexe o documento do atestado.</div>}
             {atStatus==="erro" && <div className="mt-3 p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">Não foi possível enviar agora. Verifique a internet e tente de novo.</div>}
+            {atStatus==="grande" && <div className="mt-3 p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">Arquivo grande demais. Tire uma foto do atestado e envie a foto.</div>}
             <div className="flex gap-2 mt-4">
               <Btn variant="ghost" onClick={()=>setFluxo("escolha")}>Voltar</Btn>
               <Btn className="flex-1" icon={atStatus==="enviando"?null:I.check} disabled={atStatus==="enviando"} onClick={enviarAtestadoColab}>{atStatus==="enviando"?"Enviando…":"Enviar atestado"}</Btn>
@@ -4108,7 +4140,7 @@ function Relatorios() {
     return clts.filter(c=>c.status!=="inativo"&&c.vinculo!=="confianca"&&naCasa(c.unidade)&&(!c.admissao||c.admissao<=b)&&(!c.fimContrato||c.fimContrato>=a)).map(c=>({c,l:calcFolhaLinha(c,ctx)})); };
   const B=(v)=>({v:Math.round((Number(v)||0)*100)/100,t:"brl"}), H=(v)=>({v:Number(v)||0,t:"h"}), N=(v)=>({v:Number(v)||0,t:"n"}), S=(v)=>({v:v==null?"":String(v),t:"s"});
   const soma=(rows,i)=>rows.reduce((s,r)=>s+(Number(r[i]&&r[i].v)||0),0);
-  const atestadosDe=(c)=>(atestados||[]).filter(a=>naData(a.data) && ((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf)))).length;
+  const atestadosDe=(c)=>(atestados||[]).filter(a=>a.status!=="recusado" && ((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf)))).reduce((n,a)=>n+atestadoDiasLista(a).filter(naData).length,0);
   // ---- análise do ponto: batidas reais agrupadas por pessoa e dia ----
   const pessoasPonto=[...clts.filter(c=>c.status!=="inativo"&&c.vinculo!=="confianca").map(c=>({...c,_t:"clt"})), ...(freelasComPagamentos||[]).filter(f=>f.status!=="inativo").map(f=>({...f,_t:"free"}))]
     .filter(p=>naCasa(p.unidade) && bate(p.nome)).sort((a,b)=>String(a.nome).localeCompare(b.nome));
@@ -4203,7 +4235,7 @@ function Relatorios() {
         const hh=(sec)=> sec==null?"-":(()=>{ const t=((Math.round(sec/60))%1440+1440)%1440; return String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0"); })();
         datasEntre(ini,fim).forEach((ds,i)=>{ const rr=regsDe(c,ds); const j=jornadaDoDia(rr,null); const ap=apurTodas.find(x=>x.nome===c.nome&&x.dia===ds);
           const antes=(c.admissao&&ds<c.admissao)||(c.fimContrato&&ds>c.fimContrato);
-          const atest=(atestados||[]).some(a=>a.data===ds&&((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf))));
+          const atest=(atestados||[]).some(a=>atestadoCobre(a,ds)&&((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf))));
           const falta=(L_.faltaDatas||[]).includes(ds); const esc=escalado({...c,_t:"clt"},ds); const fer=ehFeriado(ds,feriadosExtras);
           let oc = antes ? "Fora do contrato" : rr.length ? (j.estado==="fim" ? (rr.some(r=>r.lancadoGestor)?"Lançado pelo gestor":rr.some(r=>r.ajuste)?"Com ajuste aprovado":"") : (ds>=hojeStr()?"Em andamento":"Incompleto (sem saída)")) : atest ? "Atestado" : falta ? "FALTA" : fer ? "Feriado" : !esc ? "Folga" : ds>hojeStr() ? "" : "Sem registro";
           if(rr.length&&fer&&!oc) oc="Feriado trabalhado (100%)";
@@ -6210,8 +6242,9 @@ function Dossie() {
   const pAtual = sel ? ((sel.tipo==="clt"?clts:sel.tipo==="pj"?(pjs||[]):freelas).find(x=>x.id===sel.p.id) || sel.p) : null;
   const docsAtual = pAtual?.docs || {};
   // Atestados enviados pelo COLABORADOR (link) → entram no dossiê em tempo real (abonados)
-  const atestadosColab = (sel && atestados) ? atestados.filter(a=> String(a.pid)===String(sel.p.id) || (soD(a.cpf) && pAtual && soD(a.cpf)===soD(pAtual.cpf)))
-    .map(a=>({ id:"at_"+(a._docId||a.id), data:a.data||hojeStr(), tipo:"atestado", horas:a.horas||8, obs:a.obs||"Atestado enviado pelo colaborador", anexo:a.anexo, descontar:false, _fromColab:true })) : [];
+  const atestadosColab = (sel && atestados) ? atestados.filter(a=> a.status!=="recusado" && (String(a.pid)===String(sel.p.id) || (soD(a.cpf) && pAtual && soD(a.cpf)===soD(pAtual.cpf))))
+    .flatMap(a=>{ const dl=a.data?atestadoDiasLista(a):[hojeStr()]; return dl.map((ds,i)=>({ id:"at_"+(a._docId||a.id)+(i?"_"+i:""), data:ds, tipo:"atestado", horas:a.horas||8,
+      obs:(a.obs||"Atestado enviado pelo colaborador")+(dl.length>1?" ("+(i+1)+"º de "+dl.length+" dias)":"")+(a.status==="pendente"?" · aguardando conferência":""), anexo:a.anexo&&a.anexo.dados?a.anexo:null, descontar:false, _fromColab:true })); }) : [];
 
   const [nf,setNf]=useState({data:hojeStr(),tipo:"falta",horas:8,descontar:true,obs:""});
   const [nb,setNb]=useState({data:hojeStr(),tipo:"elogio",autor:"Gestor",texto:""});
@@ -9534,7 +9567,7 @@ function apontamentoContabDe(c, l, ctx){
   const faltasJust=fs.filter(x=>x.tipo==="falta" && !x.descontar && naM(x.data) && !inj.has(x.data)).map(x=>({data:x.data, motivo:x.obs||""})).sort((a,b)=>a.data.localeCompare(b.data));
   // atestados: junta dias seguidos (dossiê + enviados pelo app) e só manda os períodos com mais de 2 dias
   const atDias={}; fs.filter(x=>x.tipo==="atestado"&&x.data).forEach(x=>{ atDias[x.data]=atDias[x.data]||x.obs||"atestado"; });
-  (atestados||[]).filter(a=>a.data&&meuAt(a)).forEach(a=>{ atDias[a.data]=atDias[a.data]||a.obs||"atestado"; });
+  (atestados||[]).filter(a=>a.data&&a.status!=="recusado"&&meuAt(a)).forEach(a=>{ atestadoDiasLista(a).forEach(d=>{ atDias[d]=atDias[d]||a.obs||"atestado"; }); });
   const ds=Object.keys(atDias).sort(); const grupos=[]; ds.forEach(d=>{ const g=grupos[grupos.length-1]; if(g && somaDiasStr(g.fim,1)===d){ g.fim=d; g.dias++; if(!g.obs&&atDias[d]!=="atestado") g.obs=atDias[d]; } else grupos.push({ini:d,fim:d,dias:1,obs:atDias[d]!=="atestado"?atDias[d]:""}); });
   const atestadosLongos=grupos.filter(g=>g.dias>2 && (naM(g.ini)||naM(g.fim)));
   const atestadosCurtos=grupos.filter(g=>g.dias<=2 && (naM(g.ini)||naM(g.fim))).reduce((s2,g)=>s2+g.dias,0);
@@ -10647,10 +10680,53 @@ function LancarDiasSemPonto(){
   </Card>;
 }
 
+// ===== Atestados enviados pelo colaborador (tela do ponto): conferir o documento, aprovar ou recusar =====
+function AtestadosRecebidos(){
+  const { atestados, resolverAtestado, clts, freelas } = useStore(); const toast=useContext(ToastCtx);
+  const [ver,setVer]=useState("pendente"); const [busca,setBusca]=useState("");
+  const pend=(atestados||[]).filter(a=>a.status==="pendente");
+  const lista=(atestados||[]).filter(a=> ver==="pendente" ? a.status==="pendente" : a.status!=="pendente").filter(a=>{ const q=normTxt(busca.trim()); return !q||normTxt(a.nome||"").includes(q); });
+  const quem=(a)=>{ const c=(a.tipoPessoa==="free"?freelas:clts||[]).find(x=>String(x.id)===String(a.pid)); return c?(c.cargo||""):""; };
+  const decidir=(a,status)=>{ const user=window.__WPAUTH&&window.__WPAUTH.currentUser;
+    Promise.resolve(resolverAtestado(a,{status, resolvidoTs:Date.now(), resolvidoPor:(user&&user.email)||""}))
+      .then(()=>toast(status==="aprovado"?"Atestado aprovado — dia(s) abonado(s)":"Atestado recusado — o(s) dia(s) volta(m) a contar como falta"))
+      .catch(e=>toast("Não foi possível gravar: "+erroBanco(e))); };
+  const abrirDoc=(a)=>{ const x=a.anexo||{}; if(x.arqId){ arqAbrir({id:x.arqId,partes:x.partes,mime:x.mime,nome:x.nome}).catch(e=>toast("Não foi possível abrir: "+((e&&e.message)||e))); return; }
+    if(x.dados){ const w=window.open("","_blank"); if(w){ w.document.write("<title>"+String(x.nome||"atestado").replace(/</g,"")+"</title>"+(/^data:image/.test(x.dados)?"<img style='max-width:100%' src='"+x.dados+"'>":"<iframe style='border:0;width:100%;height:100vh' src='"+x.dados+"'></iframe>")); } } };
+  const periodo=(a)=>{ const n=atestadoDiasLista(a).length; return fmtDataBR(a.data)+(n>1?" a "+fmtDataBR(a.ate)+" · "+n+" dias":" · 1 dia"); };
+  return <div className="space-y-3">
+    <div className="p-3 rounded-xl bg-sky-50 text-sky-900 text-xs">Atestados que os colaboradores enviam pela tela do ponto. Enquanto <b>aguardam conferência</b> os dias já ficam abonados; <b>Recusar</b> devolve os dias para falta. O documento também fica na pasta <b>Atestados</b> da pessoa (Arquivos & pastas).</div>
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="inline-flex p-0.5 bg-slate-100 rounded-lg">{[["pendente","Aguardando ("+pend.length+")"],["resolvidos","Aprovados / recusados"]].map(([k,l])=><button key={k} onClick={()=>setVer(k)} aria-pressed={ver===k} className={cx("px-3 py-1 rounded-md text-xs font-semibold", ver===k?"bg-white shadow-soft text-brand-700":"text-slate-500")}>{l}</button>)}</div>
+      <input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Buscar pelo nome" aria-label="Buscar atestado" className="px-3 py-1.5 rounded-lg border border-slate-200 text-sm w-48"/>
+    </div>
+    {lista.length===0 && <Card className="p-8 text-center text-slate-400 text-sm">{ver==="pendente"?"Nenhum atestado aguardando conferência.":"Nenhum atestado resolvido."}</Card>}
+    {lista.map(a=><Card key={a._docId} className="p-4" aria-label={"Atestado de "+a.nome}>
+      <div className="flex items-start gap-3 flex-wrap">
+        <Avatar name={a.nome} tone="brand"/>
+        <div className="flex-1 min-w-[200px]">
+          <div className="font-bold text-slate-900">{a.nome} <span className="text-xs font-normal text-slate-400">{quem(a)}</span></div>
+          <div className="text-sm text-sky-800 font-semibold mt-0.5">Atestado · {periodo(a)}</div>
+          {a.obs && <div className="text-xs text-slate-500 mt-0.5">Obs.: {a.obs}</div>}
+          <div className="text-[11px] text-slate-400 mt-0.5">Enviado em {a.ts?new Date(Number(a.ts)).toLocaleString("pt-BR"):"—"}</div>
+          {(a.anexo&&(a.anexo.arqId||a.anexo.dados)) ? <button onClick={()=>abrirDoc(a)} className="text-xs text-brand-600 hover:underline flex items-center gap-1 mt-1"><Icon d={I.doc} className="w-3 h-3"/>Ver documento ({(a.anexo&&a.anexo.nome)||"atestado"})</button> : <div className="text-xs text-amber-700 mt-1">Sem documento anexado</div>}
+        </div>
+        {a.status==="pendente" ? <div className="flex gap-1.5 flex-wrap">
+            <Btn size="sm" variant="primary" icon={I.check} onClick={()=>decidir(a,"aprovado")}>Aprovar</Btn>
+            <Btn size="sm" variant="ghost" className="text-rose-500" icon={I.x} onClick={()=>{ if(confirm("Recusar o atestado de "+a.nome+"? O(s) dia(s) volta(m) a contar como falta.")) decidir(a,"recusado"); }}>Recusar</Btn></div>
+          : <div className="flex flex-col items-end gap-1"><Badge tone={a.status==="recusado"?"red":"green"}>{a.status==="recusado"?"Recusado":a.status==="aprovado"?"Aprovado":"Recebido"}</Badge>
+              {a.status==="recusado" ? <button className="text-[11px] text-slate-500 hover:underline" onClick={()=>decidir(a,"aprovado")}>Aprovar mesmo assim</button>
+               : <button className="text-[11px] text-rose-500 hover:underline" onClick={()=>{ if(confirm("Recusar o atestado de "+a.nome+"?")) decidir(a,"recusado"); }}>Recusar</button>}</div>}
+      </div>
+    </Card>)}
+  </div>; }
+
 function AjustesPonto(){
-  const { ajustes, resolverAjuste, addRegistro } = useStore();
+  const { ajustes, resolverAjuste, addRegistro, atestados } = useStore();
+  const atPend=(atestados||[]).filter(a=>a.status==="pendente").length;
   const toast=useContext(ToastCtx);
-  const [aba,setAba]=useState(()=>window.__wpLancar?"lancar":"pendente"); // pendente | resolvidos | lancar
+  const [aba,setAba]=useState(()=>window.__wpLancar?"lancar":window.__wpAtestados?"atestados":"pendente"); // pendente | resolvidos | atestados | lancar
+  useEffect(()=>{ window.__wpAtestados=false; },[]);
   const [editHora,setEditHora]=useState({}); // {docId: "HH:MM"}
   const pend=(ajustes||[]).filter(a=>a.status==="pendente"||!a.status);
   const lista=(ajustes||[]).filter(a=> aba==="pendente" ? (a.status==="pendente"||!a.status) : a.status!=="pendente");
@@ -10669,15 +10745,15 @@ function AjustesPonto(){
     return Object.values(g).map(x=>({...x, itens:x.itens.sort((p,q)=>String(p.data).localeCompare(String(q.data))||((ORD_AC[p.acao]??9)-(ORD_AC[q.acao]??9)))})).sort((p,q)=>String(p.nome).localeCompare(String(q.nome))); },[ajustes]); // eslint-disable-line
   const recusar=(a)=>{ resolverAjuste(a._docId||a.id, {status:"recusado", resolvidoTs:new Date().getTime()}); toast("Solicitação recusada"); };
   return <div className="fade-in">
-    <PageHeader title="Ajustes de ponto" sub="Solicitações de correção enviadas pelos colaboradores · aprovar, ajustar o horário ou recusar"/>
+    <PageHeader title="Ajustes de ponto" sub="Solicitações de correção e atestados enviados pelos colaboradores · aprovar, ajustar o horário ou recusar"/>
     <div className="inline-flex p-1 bg-slate-100 rounded-xl mb-4">
-      {[["pendente","Pendentes ("+pend.length+")"],["resolvidos","Resolvidos"],["lancar","Lançar dias sem ponto"]].map(([k,l])=>
+      {[["pendente","Pendentes ("+pend.length+")"],["resolvidos","Resolvidos"],["atestados","Atestados"+(atPend?" ("+atPend+")":"")],["lancar","Lançar dias sem ponto"]].map(([k,l])=>
         <button key={k} onClick={()=>setAba(k)} className={cx("px-5 py-2 rounded-lg text-sm font-semibold transition", aba===k?"grad-brand text-white shadow-glow":"text-slate-500 hover:text-slate-700")}>{l}</button>)}
     </div>
     {aba==="pendente" && pend.length>1 && <div className="mb-3 flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-100">
       <span className="text-sm text-emerald-800 flex-1 min-w-[200px]"><b>{pend.length}</b> ajuste(s) pendente(s) de <b>{gruposPend.length}</b> colaborador(es). Aprove por pessoa ou tudo de uma vez.</span>
       <Btn size="sm" icon={I.check} onClick={()=>aprovarVarios(pend)}>Aprovar todos ({pend.length})</Btn></div>}
-    {aba==="lancar" ? <LancarDiasSemPonto/> : aba==="pendente" ? <div className="space-y-4">
+    {aba==="lancar" ? <LancarDiasSemPonto/> : aba==="atestados" ? <AtestadosRecebidos/> : aba==="pendente" ? <div className="space-y-4">
       {pend.length===0 && <Card className="p-8 text-center text-slate-400 text-sm">Nenhuma solicitação pendente. 👍</Card>}
       {gruposPend.map(g=><Card key={g.nome+g.itens[0]._docId} className="p-4" aria-label={"Ajustes de "+g.nome}>
         <div className="flex items-center gap-3 flex-wrap mb-2">
