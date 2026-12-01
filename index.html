@@ -954,7 +954,7 @@ function calcFolhaLinha(c, ctx){
   let liquido=salario+extrasVal+notVal+dsrReflexo+reposicao-descontos+(rescisao?rescisao.total:0);
   if(rescisao && liquido<0){ // desconto do aviso não cumprido limitado ao que há a receber (não gera saldo negativo)
     const corte=Math.min(-liquido, rescisao.desc); if(corte>0){ let resta=corte; rescisao.descontos=rescisao.descontos.map(x=>{ if((x.k!=="avisodesc"&&x.k!=="art480")||resta<=0) return x; const c2=Math.min(resta,x.valor); resta-=c2; return {...x,valor:Math.round((x.valor-c2)*100)/100,ref:x.ref+" (limitado ao saldo)"}; }); rescisao.desc=Math.round((rescisao.desc-corte)*100)/100; rescisao.total=Math.round((rescisao.prov-rescisao.desc)*100)/100; liquido+=corte; } }
-  return { id:c.id, rescisao, porDia, demitidoEm:(c.demissao&&c.demissao.data)||"", nome:c.nome, foto:c.foto, pix:c.pix, escala:c.escala, salario, vHora, gorjeta, combinado, combinadoMes, recebido, reposicao, modoContab, inss, inssBase, atrasosPonto, atrasosPontoMin, fgtsMes:modoContab?Math.round(inssBase*0.08*100)/100:0,
+  return { id:c.id, rescisao, porDia, demitidoEm:(c.demissao&&c.demissao.data)||"", nome:c.nome, foto:c.foto, pix:c.pix, escala:c.escala, salario, vHora, gorjeta, combinado, combinadoMes, recebido, reposicao, modoContab, cltMais:ehCltMais(c, CLT_MAIS_ENV.v), inss, inssBase, atrasosPonto, atrasosPontoMin, fgtsMes:modoContab?Math.floor(inssBase*0.08*100+1e-6)/100:0,
     extrasMin, extras100Min, extrasHoras:extrasMin+extras100Min, extrasVal, extrasEditado, notMin, notRelMin, notVal, extSemanal, extNot50Min, extNot100Min,
     he50Val, he100Val, heNotVal, dsrReflexo, diasUteis, diasDSR, dias, cpf:c.cpf||"", cargo:c.cargo||"", admissao:c.admissao||"", unidade:c.unidade, vinculo:c.vinculo||"clt",
     atrasosDatas:atrasosD.map(x=>x.data), atrasosHoras:atrasosD.reduce((s,x)=>s+(Number(x.horas)||0),0)+atrasosPontoMin/60, descAtrasos,
@@ -9496,8 +9496,10 @@ async function pdfDemonstrativoFolha(l, meta){
   txt("DEMONSTRATIVO DE APONTAMENTOS E FOLHA",52,798,{bold:true,size:13,cor:L.rgb(1,1,1)});
   txt((meta.empresa||"")+(meta.unidade?" · "+meta.unidade:""),52,782,{size:9,cor:L.rgb(1,1,1)});
   y=752;
-  const par=[["Colaborador",l.nome],["CPF",l.cpf||"—"],["Cargo",l.cargo||"—"],["Admissão",l.admissao?fmtDataBR(l.admissao):"—"],["Vínculo",l.vinculo==="fixo"?"Freela Fixo (CLT)":"CLT"],["Período",fmtDataBR(meta.ini)+" a "+fmtDataBR(meta.fim)]];
+  const hojeD=hojeStr(); const emAndamento=meta.fim && meta.fim>=hojeD && meta.ini<=hojeD;
+  const par=[["Colaborador",l.nome],["CPF",l.cpf||"—"],["Cargo",l.cargo||"—"],["Admissão",l.admissao?fmtDataBR(l.admissao):"—"],["Vínculo",l.vinculo==="fixo"?"Freela Fixo (CLT)":l.cltMais?"CLT+ (registrado)":"CLT"],["Período",fmtDataBR(meta.ini)+" a "+fmtDataBR(meta.fim)]];
   par.forEach(([k,v],i)=>{ const x=i%2?310:40; if(i%2===0&&i) y-=15; txt(k+":",x,y,{bold:true}); txt(v,x+(b.widthOfTextAtSize(k+":",9)+4),y); }); y-=24;
+  if(emAndamento){ pg.drawRectangle({x:40,y:y-6,width:515,height:20,color:L.rgb(1,0.95,0.85)}); txt("MÊS EM ANDAMENTO: ponto, horas extras e atrasos só até "+fmtDataBR(hojeD)+". Os valores fecham no fim do mês.",48,y,{size:8.5,bold:true,cor:L.rgb(0.6,0.35,0)}); y-=26; }
   // tabela diária
   const cols=[["Data",40],["Entrada",108],["Intervalo",152],["Saída",222],["Trabalh.",262],["Noturno*",310],["Extra 60%",360],["Extra 100%",418],["Obs.",478]];
   const cab=()=>{ pg.drawRectangle({x:40,y:y-4,width:515,height:16,color:claro}); cols.forEach(([t,x])=>txt(t,x+2,y,{bold:true,size:8})); y-=16; };
@@ -9520,23 +9522,25 @@ async function pdfDemonstrativoFolha(l, meta){
   // valores
   const linhaV=(rot,val,neg,neg2)=>{ txt(rot,48,y,{size:9.5,bold:neg2}); const s=(neg?"- ":"")+fmtBRL(Math.abs(val||0)); txt(s,555-f.widthOfTextAtSize(limpo(s),9.5)-8,y,{size:9.5,bold:neg2}); y-=14; };
   pg.drawRectangle({x:40,y:y-4,width:515,height:16,color:claro}); txt("Valores do período",48,y,{bold:true}); y-=18;
-  linhaV("Salário base",l.salario);
+  const valDia=Math.round((Number(l.salarioMes)||0)/30*100)/100;
+  linhaV(l.diasContrato&&l.diasContrato<30?"Dias normais ("+l.diasContrato+" dias × "+fmtBRL(valDia)+" — salário "+fmtBRL(l.salarioMes)+" ÷ 30)":"Dias normais (salário "+fmtBRL(l.salarioMes)+")",l.salario);
   if(l.extrasEditado) linhaV("Horas extras (valor ajustado manualmente)",l.extrasVal);
   else { if(l.extrasMin) linhaV("Horas extras 60% ("+fmtHoras(l.extrasMin)+")",l.he50Val); if(l.extras100Min) linhaV("Horas extras 100% ("+fmtHoras(l.extras100Min)+")",l.he100Val); if(l.heNotVal>0.004) linhaV("Adicional noturno sobre horas extras",l.heNotVal); }
   if(l.notVal>0.004) linhaV("Adicional noturno 20% ("+fmtHoras(l.notMin)+")",l.notVal);
-  if(l.dsrReflexo>0.004) linhaV("DSR sobre extras e adicional noturno",l.dsrReflexo);
+  if(l.dsrReflexo>0.004) linhaV("Reflexo das extras no DSR ("+l.diasDSR+" domingos/feriados ÷ "+l.diasUteis+" dias úteis)",l.dsrReflexo);
   if(l.gorjeta) linhaV("Gorjetas",l.gorjeta);
-  if(l.reposicao) linhaV(l.modoContab?"Gratificação (complemento até o combinado)":"Reposição (salário combinado)",l.reposicao);
+  if(l.reposicao) linhaV(l.modoContab?"Gratificação (complemento até o líquido combinado de "+fmtBRL(l.combinadoMes)+")":"Reposição (salário combinado)",l.reposicao);
   if(l.descFaltas) linhaV("Faltas ("+l.faltasQtd+" dia(s))",l.descFaltas,true);
   if(l.descDSR) linhaV("DSR perdido ("+l.dsrQtd+")",l.descDSR,true);
-  if(l.descAtrasos) linhaV("Atrasos",l.descAtrasos,true);
-  if(l.inss) linhaV("INSS",l.inss,true);
+  if(l.descAtrasos) linhaV("Atrasos / saídas antecipadas ("+fmtHoras(Math.round((l.atrasosHoras||0)*60))+")",l.descAtrasos,true);
+  if(l.inss) linhaV("INSS (base "+fmtBRL(l.inssBase)+", tabela 2026)",l.inss,true);
   if(l.vtDesconto) linhaV("Vale-transporte (6%)",l.vtDesconto,true);
   if(l.descVTFaltas) linhaV("VT de faltas do mês anterior",l.descVTFaltas,true);
   pg.drawLine({start:{x:40,y:y+8},end:{x:555,y:y+8},thickness:0.6,color:cinza});
-  linhaV("LÍQUIDO ESTIMADO",l.liquido,false,true);
+  linhaV(emAndamento?"LÍQUIDO ESTIMADO (mês em andamento)":"LÍQUIDO",l.liquido,false,true);
+  if(l.modoContab && l.fgtsMes){ txt("FGTS do mês (informativo, pago pela empresa): "+fmtBRL(l.fgtsMes)+" · base "+fmtBRL(l.inssBase),48,y,{size:8.5,cor:cinza}); y-=13; }
   if(l.vt) { txt("Vale-transporte a receber: "+fmtBRL(l.vt)+(l.vtPorDia?" ("+l.vtDias+" dias x "+fmtBRL(l.vtDia)+")":""),48,y,{size:8.5,cor:cinza}); y-=13; }
-  txt("Valores para conferência dos apontamentos. Encargos e impostos (INSS, IRRF) são calculados pela contabilidade.",40,48,{size:7.5,cor:cinza});
+  txt(l.modoContab?"CLT+: hora extra 60%/100%, hora = salário ÷ 220, INSS tabela 2026 e gratificação até o combinado (mesmo cálculo da folha da contabilidade).":"Valores para conferência dos apontamentos. Encargos e impostos (INSS, IRRF) são calculados pela contabilidade.",40,48,{size:7.5,cor:cinza});
   txt("Gerado pelo Wilami Ponto & RH em "+new Date().toLocaleString("pt-BR"),40,36,{size:7.5,cor:cinza});
   return await doc.save();
 }
