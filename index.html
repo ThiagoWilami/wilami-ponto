@@ -1752,6 +1752,7 @@ function StoreProvider({children}) {
   useEffect(()=>{ if(!faltaDesdePronto) return; if(!faltaDescontoDesde) setFaltaDescontoDesde(hojeStr()); },[faltaDesdePronto]); // eslint-disable-line
   // Dia do mês em que o Vale Transporte é pago (global para todos os CLTs). Padrão: dia 5.
   const [vtDiaPagamento,setVtDiaPagamento]=usePersist("vtDiaPagamento",5);
+  const [vtTaxaRecarga,setVtTaxaRecarga]=usePersist("vtTaxaRecarga",5.30);   // taxa da recarga do cartão (Caju) por pessoa/mês
   const [cmoConfig,setCmoConfig]=usePersist("cmoConfig",{});   // CMO: regime/encargos, quem é sem registro, faturamento por mês
   // Pagamentos de CLT e cargos de confiança (parcelados/adiantamentos), chaveados pelo id do colaborador na lista de CLTs.
   const [pagamentosCLT,setPagCLT]=usePersist("pagamentosCLT",{});
@@ -1890,7 +1891,7 @@ function StoreProvider({children}) {
   const registrosVis = casaRestrita!=null ? registros.filter(r=>_nomesVis.has(r.nome)) : registros;
 
   const value={ unidades:unidadesVis,salvarUnidade,excluirUnidade, clts:cltsVis,freelas:freelasVis,freelasComPagamentos:freelasPagVis,salvarClt,salvarFreela,excluirColab,cadastrarPublico, anexarDoc,
-    escala,setEscala, escalaOv,setEscalaOv, registros:registrosVis,addRegistro, garantirRegistros, pontoHist, freelancerEscaladoHoje, valorFreela, setFreelaAjuste, cltExtraAjuste,setCltExtra, gorjetasCLT,setGorjetaCLT, pagamentosFreela,addPagamentoFreela,removePagamentoFreela, pagamentosCLT,addPagamentoCLT,removePagamentoCLT, faltaDescontoDesde,setFaltaDescontoDesde, feriadosExtras,setFeriadosExtras, vtDiaPagamento,setVtDiaPagamento, cmoConfig,setCmoConfig,
+    escala,setEscala, escalaOv,setEscalaOv, registros:registrosVis,addRegistro, garantirRegistros, pontoHist, freelancerEscaladoHoje, valorFreela, setFreelaAjuste, cltExtraAjuste,setCltExtra, gorjetasCLT,setGorjetaCLT, pagamentosFreela,addPagamentoFreela,removePagamentoFreela, pagamentosCLT,addPagamentoCLT,removePagamentoCLT, faltaDescontoDesde,setFaltaDescontoDesde, feriadosExtras,setFeriadosExtras, vtDiaPagamento,setVtDiaPagamento, vtTaxaRecarga,setVtTaxaRecarga, cmoConfig,setCmoConfig,
     cargosFreela,salvarCargoFreela,excluirCargoFreela, atestados,enviarAtestado,resolverAtestado, ajustes,enviarAjuste,resolverAjuste,
     dossie,getDossie,addFalta,addFeedback,addAnexo, perfil,setPerfil, perms,setPerms, can, envContab,setEnvContab, apontContab,setApontContab, contabCfg,setContabCfg, finCfg,setFinCfg, pcmso,setPcmso, cadastrosRS, cadOpsRS:cadOps, criarFreela, escalarNaData, tirarDaData,
     clientes,clienteAtivo,tenantAtual,criarCliente,trocarCliente,
@@ -4400,7 +4401,7 @@ const dividirParcelas=(total,n)=>{ const t=Math.round((Number(total)||0)*100); c
 function RelatorioFinanceiro({ ini, fim, uni, modo }){
   const { clts, pjs, freelasComPagamentos, unidades, registros, pontoHist, getDossie, cltExtraAjuste, gorjetasCLT, escala, escalaOv, atestados, acesso,
     pagamentosCLT, addPagamentoCLT, removePagamentoCLT, pagamentosPJ, addPagamentoPJ, removePagamentoPJ, pagamentosFreela, addPagamentoFreela, removePagamentoFreela,
-    faltaDescontoDesde, feriadosExtras, relFin, setRelFin, empresaContratante, vtDiaPagamento } = useStore();
+    faltaDescontoDesde, feriadosExtras, relFin, setRelFin, empresaContratante, vtDiaPagamento, vtTaxaRecarga } = useStore();
   const toast=useContext(ToastCtx);
   const r2=(x)=>Math.round((Number(x)||0)*100)/100;
   const ymRef=(ini||hojeStr()).slice(0,7);
@@ -4814,7 +4815,10 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       return x.faltasQtd>0 ? "Faltas de "+fmtCompetencia(m)+" a descontar: "+x.faltasQtd+" ("+x.faltasDatas.map(ds=>dd(ds)+" "+WD[wdDe(ds)]).join(", ")+") × "+fmtBRL(x.vtDia)+" = − "+fmtBRL(x.faltasValor)
         : "Faltas de "+fmtCompetencia(m)+": nenhuma — nada a descontar."; };
     const [abr,setAbr]=[vtAberto,setVtAberto];
-    const tot={ bruto:r2(vts.reduce((s,l)=>s+info(l).bruto,0)), faltas:r2(vts.reduce((s,l)=>s+info(l).faltasValor,0)), cred:r2(vts.reduce((s,l)=>s+(l.cred||0),0)), prev:soma(vts,"previsto"), pago:soma(vts,"pago"), falta:r2(vts.reduce((s,l)=>s+Math.max(0,l.saldo),0)), amais:r2(vts.reduce((s,l)=>s+(l.aMais||0),0)) };
+    const taxaUn=r2(vtTaxaRecarga==null?5.3:vtTaxaRecarga);
+    const taxaDe=(l)=> (taxaUn>0 && l.previsto>0.009) ? taxaUn : 0;      // taxa da recarga (Caju) só para quem recebe VT no mês
+    const comTaxa=(l)=> r2(l.previsto+taxaDe(l));
+    const tot={ taxa:r2(vts.reduce((s,l)=>s+taxaDe(l),0)), comTaxa:r2(vts.reduce((s,l)=>s+comTaxa(l),0)), bruto:r2(vts.reduce((s,l)=>s+info(l).bruto,0)), faltas:r2(vts.reduce((s,l)=>s+info(l).faltasValor,0)), cred:r2(vts.reduce((s,l)=>s+(l.cred||0),0)), prev:soma(vts,"previsto"), pago:soma(vts,"pago"), falta:r2(vts.reduce((s,l)=>s+Math.max(0,l.saldo),0)), amais:r2(vts.reduce((s,l)=>s+(l.aMais||0),0)) };
     const porque=(l)=>{ const x=info(l); const partes=[];
       if(x.manualVt) partes.push("Valor lançado à mão: "+x.dias+" dia(s) × "+fmtBRL(x.vtDia)+" = "+fmtBRL(x.bruto)+".");
       else if(x.vtDia>0) partes.push(x.dias+" dia(s) de trabalho na escala × "+fmtBRL(x.vtDia)+" = "+fmtBRL(x.bruto)+".");
@@ -4823,14 +4827,15 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       if(l.cred>0) partes.push("− "+fmtBRL(l.cred)+" pago a mais em "+fmtCompetencia(l.credDe)+".");
       if(l.credAnulado) partes.push("Desconto antigo de "+fmtBRL(l.credGrav)+" de "+fmtCompetencia(l.credDe)+" "+(l.cred>0?"reduzido":"anulado")+": o VT daquele mês foi recalculado e não há mais esse valor pago a mais.");
       partes.push("VT do mês = "+fmtBRL(l.previsto)+(l.pago>0?"; já pago "+fmtBRL(l.pago):"")+" → "+sitTxt(l)+".");
+      if(taxaDe(l)>0) partes.push("Recarga = VT "+fmtBRL(l.previsto)+" + taxa Caju "+fmtBRL(taxaDe(l))+" = "+fmtBRL(comTaxa(l))+".");
       return partes; };
     const exportarVTExcel=async()=>{ if(!vts.length){ toast("Nenhum VT neste mês"); return; } if(!window.ExcelJS){ toast("Biblioteca Excel não carregada"); return; }
       const wb=new ExcelJS.Workbook(); const ws=wb.addWorksheet("VT analítico"); const fmt='"R$" #,##0.00';
       ws.addRow(["Vale-transporte analítico — "+fmtCompetencia(ymRef)+" — "+uNome]).font={bold:true,size:13}; ws.addRow([(empresaEfetiva(empresaContratante).razao||"")]); ws.addRow([]);
-      const h=ws.addRow(["Colaborador","Vínculo","VT/dia","Dias previstos","VT bruto","Faltas mês ant. (qtd)","(−) Faltas","(−) Pago a mais mês ant.","Ajuste manual","VT do mês","Já pago","Falta pagar","Pago a mais","Situação","Vencimento","Pix","Por quê"]); h.font={bold:true};
-      vts.forEach(l=>{ const x=info(l); const r=ws.addRow([l.nome,x.vinc,x.vtDia,x.dias,x.bruto,x.faltasQtd,x.faltasValor,l.cred||0,l.editado?"sim":"",l.previsto,l.pago,Math.max(0,l.saldo),l.aMais||0,sitTxt(l),l.venc?fmtDataBR(l.venc):"",x.pix,porque(l).join(" ")]); [3,5,7,8,10,11,12,13].forEach(i=>r.getCell(i).numFmt=fmt); });
-      const t=ws.addRow(["TOTAL","","","",tot.bruto,"",tot.faltas,tot.cred,"",tot.prev,tot.pago,tot.falta,tot.amais]); t.font={bold:true}; [5,7,8,10,11,12,13].forEach(i=>t.getCell(i).numFmt=fmt);
-      ws.columns.forEach((c,i)=>{ c.width=i===0?30:i===16?90:14; });
+      const h=ws.addRow(["Colaborador","Vínculo","VT/dia","Dias previstos","VT bruto","Faltas mês ant. (qtd)","(−) Faltas","(−) Pago a mais mês ant.","Ajuste manual","VT do mês","Taxa recarga (Caju)","Total da recarga","Já pago","Falta pagar","Pago a mais","Situação","Vencimento","Pix","Por quê"]); h.font={bold:true};
+      vts.forEach(l=>{ const x=info(l); const r=ws.addRow([l.nome,x.vinc,x.vtDia,x.dias,x.bruto,x.faltasQtd,x.faltasValor,l.cred||0,l.editado?"sim":"",l.previsto,taxaDe(l),comTaxa(l),l.pago,Math.max(0,l.saldo),l.aMais||0,sitTxt(l),l.venc?fmtDataBR(l.venc):"",x.pix,porque(l).join(" ")]); [3,5,7,8,10,11,12,13,14,15].forEach(i=>r.getCell(i).numFmt=fmt); });
+      const t=ws.addRow(["TOTAL","","","",tot.bruto,"",tot.faltas,tot.cred,"",tot.prev,tot.taxa,tot.comTaxa,tot.pago,tot.falta,tot.amais]); t.font={bold:true}; [5,7,8,10,11,12,13,14,15].forEach(i=>t.getCell(i).numFmt=fmt);
+      ws.columns.forEach((c,i)=>{ c.width=i===0?30:i===18?90:14; });
       const wd=wb.addWorksheet("Dias contados"); wd.addRow(["Colaborador","Data","Dia","Tipo"]).font={bold:true};
       vts.forEach(l=>{ const x=info(l); x.datas.forEach(ds=>wd.addRow([l.nome,fmtDataBR(ds),WD[wdDe(ds)],"dia de trabalho na escala (VT)"])); x.faltasDatas.forEach(ds=>wd.addRow([l.nome,fmtDataBR(ds),WD[wdDe(ds)],"falta do mês anterior (desconta)"])); });
       wd.columns.forEach((c,i)=>{ c.width=i===0?30:22; });
@@ -4846,19 +4851,19 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
         const limpo=(t)=>String(t??"").replace(/[—–−]/g,"-").replace(/→/g,"=>").replace(/[^\x20-\x7E -ÿ]/g,""); const C={esc:L.rgb(0.09,0.27,0.13),claro:L.rgb(0.94,0.97,0.93),cinza:L.rgb(0.42,0.42,0.42),txt:L.rgb(0.12,0.12,0.12),verm:L.rgb(0.72,0.1,0.1),branco:L.rgb(1,1,1),roxo:L.rgb(0.4,0.2,0.6)};
         const W=842,H=595,M=28; let pg,y; const txt=(t,x,yy,o={})=>pg.drawText(limpo(t),{x,y:yy,size:o.size||8,font:o.bold?b:f,color:o.cor||C.txt}); const dir=(t,xr,yy,o={})=>{ const fn=o.bold?b:f; txt(t,xr-fn.widthOfTextAtSize(limpo(t),o.size||8),yy,o); };
         const quebra=(t,w,sz)=>{ const out=[]; let cur=""; limpo(t).split(" ").forEach(p=>{ const tt=cur?cur+" "+p:p; if(f.widthOfTextAtSize(tt,sz)>w){ out.push(cur); cur=p; } else cur=tt; }); if(cur) out.push(cur); return out; };
-        const X=[M+4,M+170,M+220,M+262,M+322,M+382,M+452,M+522,M+590,M+650]; const cab=["Colaborador","VT/dia","Dias","VT bruto","(−) Faltas","(−) Pago a mais","VT do mês","Já pago","Falta / a mais","Situação"];
+        const X=[M+4,M+150,M+196,M+234,M+290,M+346,M+410,M+466,M+522,M+580,M+640,M+700]; const cab=["Colaborador","VT/dia","Dias","VT bruto","(−) Faltas","(−) Pago a mais","VT do mês","Taxa Caju","Total recarga","Já pago","Falta / a mais","Situação"];
         const nova=()=>{ pg=doc.addPage([W,H]); pg.drawRectangle({x:0,y:H-50,width:W,height:50,color:C.esc}); txt("VALE-TRANSPORTE · ANALÍTICO",M,H-26,{bold:true,size:14,cor:C.branco}); txt((empresaEfetiva(empresaContratante).razao||"")+" · "+uNome,M,H-41,{size:8,cor:C.branco}); dir("Competência "+fmtCompetencia(ymRef),W-M,H-26,{bold:true,size:11,cor:C.branco}); dir("VT pago adiantado · faltas descontadas no mês seguinte",W-M,H-41,{size:8,cor:C.branco});
-          y=H-68; pg.drawRectangle({x:M,y:y-4,width:W-2*M,height:14,color:C.claro}); cab.forEach((t,i)=>i>=1&&i<=8?dir(t,X[i]+(i===1?40:50),y,{bold:true,size:7,cor:C.cinza}):txt(t,X[i],y,{bold:true,size:7,cor:C.cinza})); y-=16; };
+          y=H-68; pg.drawRectangle({x:M,y:y-4,width:W-2*M,height:14,color:C.claro}); cab.forEach((t,i)=>i>=1&&i<=10?dir(t,X[i]+(i===1?40:50),y,{bold:true,size:7,cor:C.cinza}):txt(t,X[i],y,{bold:true,size:7,cor:C.cinza})); y-=16; };
         nova();
         vts.forEach(l=>{ const x=info(l); const why=porque(l); const linhasWhy=why.flatMap(w=>quebra(w,W-2*M-20,7)); const h=14+linhasWhy.length*9+6; if(y-h<40) nova();
           txt(l.nome.slice(0,30),X[0],y,{bold:true,size:8.5}); dir(fmtBRL(x.vtDia),X[1]+40,y); dir(String(x.dias),X[2]+50,y); dir(fmtBRL(x.bruto),X[3]+50,y); dir(x.faltasValor?"-"+fmtBRL(x.faltasValor):"-",X[4]+50,y,{cor:x.faltasValor?C.verm:C.txt}); dir(l.cred?"-"+fmtBRL(l.cred):"-",X[5]+50,y,{cor:l.cred?C.roxo:C.txt});
-          dir(fmtBRL(l.previsto),X[6]+50,y,{bold:true}); dir(l.pago?fmtBRL(l.pago):"-",X[7]+50,y); dir(l.aMais>0?"+"+fmtBRL(l.aMais):fmtBRL(Math.max(0,l.saldo)),X[8]+50,y,{bold:true,cor:l.aMais>0?C.roxo:l.saldo>0.009?C.verm:C.txt}); txt(sitTxt(l).slice(0,32),X[9],y,{size:7});
+          dir(fmtBRL(l.previsto),X[6]+50,y,{bold:true}); dir(taxaDe(l)?fmtBRL(taxaDe(l)):"-",X[7]+50,y); dir(fmtBRL(comTaxa(l)),X[8]+50,y,{bold:true}); dir(l.pago?fmtBRL(l.pago):"-",X[9]+50,y); dir(l.aMais>0?"+"+fmtBRL(l.aMais):fmtBRL(Math.max(0,l.saldo)),X[10]+50,y,{bold:true,cor:l.aMais>0?C.roxo:l.saldo>0.009?C.verm:C.txt}); txt(sitTxt(l).slice(0,24),X[11],y,{size:7});
           y-=11; linhasWhy.forEach(w=>{ txt(w,X[0]+10,y,{size:7,cor:C.cinza}); y-=9; });
           if(!x.manualVt && x.vtDia>0) semanasVT(l).forEach(w=>{ quebra(semTxt(w),W-2*M-20,6.5).forEach(t=>{ if(y<36) nova(); txt(t,X[0]+10,y,{size:6.5,cor:C.cinza}); y-=8; }); });
           if(x.datas.length){ const dl=quebra("Dias contados: "+x.datas.map(dd).join(", "),W-2*M-20,6.5); dl.forEach(w=>{ if(y<36) nova(); txt(w,X[0]+10,y,{size:6.5,cor:C.cinza}); y-=8; }); }
           pg.drawLine({start:{x:M,y:y+3},end:{x:W-M,y:y+3},thickness:0.4,color:C.claro}); y-=6; });
         y-=8; if(y<60) nova(); pg.drawRectangle({x:M,y:y-8,width:W-2*M,height:22,color:C.esc});
-        txt("TOTAL",X[0]+4,y-1,{bold:true,size:9,cor:C.branco}); dir(fmtBRL(tot.bruto),X[3]+50,y-1,{bold:true,cor:C.branco}); dir("-"+fmtBRL(tot.faltas),X[4]+50,y-1,{bold:true,cor:C.branco}); dir("-"+fmtBRL(tot.cred),X[5]+50,y-1,{bold:true,cor:C.branco}); dir(fmtBRL(tot.prev),X[6]+50,y-1,{bold:true,cor:C.branco}); dir(fmtBRL(tot.pago),X[7]+50,y-1,{bold:true,cor:C.branco}); dir(fmtBRL(tot.falta),X[8]+50,y-1,{bold:true,size:10,cor:C.branco});
+        txt("TOTAL",X[0]+4,y-1,{bold:true,size:9,cor:C.branco}); dir(fmtBRL(tot.bruto),X[3]+50,y-1,{bold:true,cor:C.branco}); dir("-"+fmtBRL(tot.faltas),X[4]+50,y-1,{bold:true,cor:C.branco}); dir("-"+fmtBRL(tot.cred),X[5]+50,y-1,{bold:true,cor:C.branco}); dir(fmtBRL(tot.prev),X[6]+50,y-1,{bold:true,cor:C.branco}); dir(fmtBRL(tot.taxa),X[7]+50,y-1,{bold:true,cor:C.branco}); dir(fmtBRL(tot.comTaxa),X[8]+50,y-1,{bold:true,size:10,cor:C.branco}); dir(fmtBRL(tot.pago),X[9]+50,y-1,{bold:true,cor:C.branco}); dir(fmtBRL(tot.falta),X[10]+50,y-1,{bold:true,cor:C.branco});
         doc.getPages().forEach((p,i,a)=>p.drawText(limpo("Gerado em "+new Date().toLocaleString("pt-BR")+" · página "+(i+1)+" de "+a.length),{x:M,y:16,size:6.5,font:f,color:C.cinza}));
         baixarBlob(new Blob([await doc.save()],{type:"application/pdf"}),"VT analitico "+ymRef+" - "+uNome+".pdf"); toast("PDF do VT gerado");
       }catch(e){ console.error(e); toast("Não foi possível gerar o PDF: "+e.message); } };
@@ -4866,16 +4871,16 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
     return <>
       <div className="mb-3 p-3 rounded-xl bg-amber-50 text-amber-900 text-xs">
         <b>Como o VT é calculado:</b> pago <b>adiantado</b> no início do mês = valor do dia × dias de trabalho previstos na escala da pessoa (folgas fora, proporcional à admissão).
-        As <b>faltas</b> de um mês são descontadas no VT do <b>mês seguinte</b>. VT pago a mais abate o salário do mesmo mês (ou vira desconto no mês seguinte, se você escolheu assim).
+        As <b>faltas</b> de um mês são descontadas no VT do <b>mês seguinte</b>.{taxaUn>0 && <> A recarga soma a <b>taxa do Caju de {fmtBRL(taxaUn)}</b> por pessoa (Configurações).</>} VT pago a mais abate o salário do mesmo mês (ou vira desconto no mês seguinte, se você escolheu assim).
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
-        <StatCard icon={I.wallet} label="VT do mês" value={fmtBRL(tot.prev)} tone="brand"/>
+        <StatCard icon={I.wallet} label={taxaUn>0?"Total da recarga (VT + taxa Caju)":"VT do mês"} value={fmtBRL(taxaUn>0?tot.comTaxa:tot.prev)} tone="brand"/>
         <StatCard icon={I.check} label="Já pago" value={fmtBRL(tot.pago)} tone="green"/>
         <StatCard icon={I.calendar} label="Falta pagar" value={fmtBRL(tot.falta)} tone={tot.falta>0?"amber":"slate"}/>
         <StatCard icon={I.pix} label="Pago a mais" value={fmtBRL(tot.amais)} tone={tot.amais>0?"amber":"slate"}/>
       </div>
-      <Card className="overflow-hidden mb-3"><RolagemX><table className="w-full text-sm min-w-[1080px]">
-        <thead><tr className="text-left text-xs text-slate-400 border-b border-slate-100">{["","Colaborador","VT/dia","Dias","VT bruto","(−) Faltas mês ant.","(−) Pago a mais ant.","VT do mês","Já pago","Situação","Vencimento",""].map((h,i)=><th key={i} className={cx(th, i===11&&"sticky right-0 z-10 bg-white")}>{h}</th>)}</tr></thead>
+      <Card className="overflow-hidden mb-3"><RolagemX><table className="w-full text-sm min-w-[1240px]">
+        <thead><tr className="text-left text-xs text-slate-400 border-b border-slate-100">{["","Colaborador","VT/dia","Dias","VT bruto","(−) Faltas mês ant.","(−) Pago a mais ant.","VT do mês","Taxa Caju","Total recarga","Já pago","Situação","Vencimento",""].map((h,i)=><th key={i} className={cx(th, i===13&&"sticky right-0 z-10 bg-white")}>{h}</th>)}</tr></thead>
         <tbody className="divide-y divide-slate-50">{vts.map(l=>{ const x=info(l); const ab=abr===l.k; return [
           <tr key={l.k} className="hover:bg-slate-50/60">
             <td className="px-2 py-2"><button onClick={()=>setAbr(ab?null:l.k)} className="text-slate-400 hover:text-slate-700" aria-label={"Detalhe VT "+l.nome}><Icon d={ab?I.x:I.plus} className="w-3.5 h-3.5"/></button></td>
@@ -4884,12 +4889,14 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
             <td className={cx(td,x.faltasValor?"text-rose-600":"text-slate-300")}>{x.faltasValor?"−"+fmtBRL(x.faltasValor)+" ("+x.faltasQtd+")":"—"}</td>
             <td className={cx(td,l.cred?"text-violet-700":"text-slate-300")}>{l.cred?"−"+fmtBRL(l.cred):"—"}{l.credAnulado&&<div className="text-[10px] text-amber-700">antigo {fmtBRL(l.credGrav)} {l.cred>0?"reduzido":"anulado"}</div>}</td>
             <td className={cx(td,"font-bold text-slate-900")} aria-label={"VT do mês "+l.nome}>{fmtBRL(l.previsto)}</td>
+            <td className={cx(td,"text-slate-500")}>{taxaDe(l)?"+"+fmtBRL(taxaDe(l)):"—"}</td>
+            <td className={cx(td,"font-bold text-brand-700")} aria-label={"Total recarga "+l.nome}>{fmtBRL(comTaxa(l))}</td>
             <td className={cx(td,"text-emerald-600")}>{l.pago?fmtBRL(l.pago):"—"}</td>
             <td className="px-3 py-2 text-xs" aria-label={"Situação VT "+l.nome}><Badge tone={l.aMais>0?"violet":l.saldo>0.009?(l.pago>0?"amber":"blue"):"green"}>{sitTxt(l)}</Badge></td>
             <td className="px-3 py-2 text-xs">{l.venc?fmtDataBR(l.venc):"—"}</td>
             <td className="px-3 py-2 text-right sticky right-0 z-[5] bg-white shadow-[-2px_0_4px_-2px_rgba(0,0,0,.08)]">{l.saldo>0.009 && <Btn size="sm" icon={I.check} onClick={()=>abrirBaixa(l)}>Dar baixa</Btn>}</td>
           </tr>,
-          ab && <tr key={l.k+"-pq"} className="bg-slate-50/70"><td/><td colSpan={11} className="px-3 py-3 text-xs text-slate-700" aria-label={"Por que VT "+l.nome}>
+          ab && <tr key={l.k+"-pq"} className="bg-slate-50/70"><td/><td colSpan={13} className="px-3 py-3 text-xs text-slate-700" aria-label={"Por que VT "+l.nome}>
             <div className="font-bold text-slate-800 mb-1">Por que este valor</div>
             <ul className="list-disc pl-5 space-y-0.5">{porque(l).map((w,i)=><li key={i}>{w}</li>)}</ul>
             {!x.manualVt && x.vtDia>0 && semanasVT(l).length>0 && <div className="mt-2" aria-label={"Semanas VT "+l.nome}><b>Semana a semana (escala do mês, folgas fora):</b>
@@ -4900,9 +4907,9 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
             <div className="mt-1"><b>Pix:</b> {x.pix||"sem Pix no cadastro"}{x.banco?" · "+x.banco:""}</div>
           </td></tr>,
           null ]; })}
-          {vts.length===0 && <tr><td colSpan={12} className="px-4 py-8 text-center text-slate-400">Ninguém com VT neste mês. O VT aparece para quem tem “VT por dia” no cadastro ou valor lançado à mão.</td></tr>}
+          {vts.length===0 && <tr><td colSpan={14} className="px-4 py-8 text-center text-slate-400">Ninguém com VT neste mês. O VT aparece para quem tem “VT por dia” no cadastro ou valor lançado à mão.</td></tr>}
         </tbody>
-        {vts.length>0 && <tfoot><tr className="border-t-2 border-slate-100 bg-slate-50/60 font-bold"><td/><td className="px-3 py-2">Total</td><td/><td/><td className={td}>{fmtBRL(tot.bruto)}</td><td className={cx(td,"text-rose-600")}>{tot.faltas?"−"+fmtBRL(tot.faltas):"—"}</td><td className={cx(td,"text-violet-700")}>{tot.cred?"−"+fmtBRL(tot.cred):"—"}</td><td className={td}>{fmtBRL(tot.prev)}</td><td className={cx(td,"text-emerald-600")}>{fmtBRL(tot.pago)}</td><td className={cx(td,"text-amber-700")}>falta {fmtBRL(tot.falta)}</td><td/><td/></tr></tfoot>}
+        {vts.length>0 && <tfoot><tr className="border-t-2 border-slate-100 bg-slate-50/60 font-bold"><td/><td className="px-3 py-2">Total</td><td/><td/><td className={td}>{fmtBRL(tot.bruto)}</td><td className={cx(td,"text-rose-600")}>{tot.faltas?"−"+fmtBRL(tot.faltas):"—"}</td><td className={cx(td,"text-violet-700")}>{tot.cred?"−"+fmtBRL(tot.cred):"—"}</td><td className={td}>{fmtBRL(tot.prev)}</td><td className={td}>{tot.taxa?"+"+fmtBRL(tot.taxa):"—"}</td><td className={cx(td,"text-brand-700")} aria-label="Total recarga geral">{fmtBRL(tot.comTaxa)}</td><td className={cx(td,"text-emerald-600")}>{fmtBRL(tot.pago)}</td><td className={cx(td,"text-amber-700")}>falta {fmtBRL(tot.falta)}</td><td/><td/></tr></tfoot>}
       </table></RolagemX></Card>
       <Card className="p-4 flex flex-wrap items-center gap-2"><div className="font-bold text-slate-800 mr-2">Relatório analítico do VT</div><div className="flex-1"/>
         <Btn icon={I.download} onClick={exportarVTExcel}>Excel (com dias contados)</Btn><Btn variant="soft" icon={I.download} onClick={exportarVTPdf}>PDF analítico</Btn></Card>
@@ -6660,7 +6667,7 @@ function MembroCriar({onClose}) {
 /* ============================ CONFIGURAÇÕES ============================ */
 function Configuracoes() {
   const [tol,setTol]=useState(true),[banco,setBanco]=useState(true),[facial,setFacial]=useState(true),[not,setNot]=useState(false);
-  const { faltaDescontoDesde, setFaltaDescontoDesde, vtDiaPagamento, setVtDiaPagamento } = useStore();
+  const { faltaDescontoDesde, setFaltaDescontoDesde, vtDiaPagamento, setVtDiaPagamento, vtTaxaRecarga, setVtTaxaRecarga } = useStore();
   const toast=useContext(ToastCtx);
   return <div className="fade-in">
     <PageHeader title="Configurações" sub="Regras de ponto, termos LGPD e identidade da marca"/>
@@ -6688,6 +6695,11 @@ function Configuracoes() {
             </Select>
             <span className="text-sm text-slate-500">de cada mês</span>
           </div>
+          <div className="text-sm font-semibold text-slate-700 mt-4 mb-1">Taxa da recarga do cartão de VT (Caju)</div>
+          <p className="text-xs text-slate-500 mb-2">Valor cobrado por pessoa a cada recarga. Entra no relatório analítico do VT (VT do mês + taxa = total da recarga). Use 0 para não somar.</p>
+          <div className="flex items-center gap-2"><span className="text-sm text-slate-500">R$</span>
+            <input type="number" step="0.01" min="0" defaultValue={vtTaxaRecarga} key={vtTaxaRecarga} aria-label="Taxa da recarga do VT por pessoa" onBlur={e=>{ const v=Math.max(0,Math.round((Number(String(e.target.value).replace(",","."))||0)*100)/100); if(v!==Number(vtTaxaRecarga)){ setVtTaxaRecarga(v); toast("Taxa da recarga do VT: "+fmtBRL(v)+" por pessoa"); } }} className="w-28 px-3 py-2 rounded-xl border border-slate-200 text-sm"/>
+            <span className="text-sm text-slate-500">por pessoa / mês</span></div>
         </div>
       </Card>
       <Card className="p-5">
