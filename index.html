@@ -476,6 +476,14 @@ function turnoAbertoOntem(regsPessoa, agora){
   const minAgora=1440+d.getHours()*60+d.getMinutes(); if(minAgora-ent>VIRADA_MAX_H*60) return null;
   return { data:ontem, regs:ont }; }
 const JORNADA_CLT=480, TOL=10; // 8h e tolerância 10min (Art. 58 CLT)
+const HE_PERC=0.6;   // hora extra em dia normal: 60% (convenção coletiva, igual à folha da contabilidade); folga/feriado 100%
+// INSS do empregado — tabela progressiva 2026 (limite da faixa, alíquota, parcela a deduzir)
+const INSS_TAB=[[1621.00,0.075,0],[2902.84,0.09,24.32],[4354.27,0.12,111.42],[8475.55,0.14,198.50]];
+const inssDe=(b)=>{ b=Math.max(0,Number(b)||0); const t=INSS_TAB.find(x=>b<=x[0])||INSS_TAB[INSS_TAB.length-1]; const bb=Math.min(b,INSS_TAB[INSS_TAB.length-1][0]); return Math.max(0,Math.round((bb*t[1]-t[2])*100)/100); };
+// base de INSS que, tirado o INSS, deixa exatamente o líquido pedido (como a contabilidade fecha a gratificação)
+const baseParaLiquido=(liq)=>{ liq=Math.max(0,Number(liq)||0); for(const [lim,r,d] of INSS_TAB){ const b=(liq-d)/(1-r); if(b<=lim+0.005) return Math.round(b*100)/100; } return Math.round((liq+inssDe(INSS_TAB[INSS_TAB.length-1][0]))*100)/100; };
+// quem é CLT+ (registro da contabilidade) — preenchido pelo store para o cálculo da folha
+const CLT_MAIS_ENV={ v:{} };
 // extras: minutos de hora extra "normal" (acima de 8h em dia útil)
 // extras100: minutos de hora extra 100% (trabalho em dia de FOLGA) — Freela nunca gera extras.
 function extrasDe(trabalhado, tipo, ehFolga){
@@ -485,7 +493,7 @@ function extrasDe(trabalhado, tipo, ehFolga){
   return { extras: saldo>TOL?saldo:0, extras100:0, atraso: saldo<-TOL?-saldo:0 };
 }
 // ===================== APURAÇÃO LEGAL DA FOLHA (CLT) =====================
-// • Hora extra 50% (CF art. 7º XVI): acima de 8h no dia (art. 58) e acima de 44h na semana (CF art. 7º XIII),
+// • Hora extra 60% (CF art. 7º XVI): acima de 8h no dia (art. 58) e acima de 44h na semana (CF art. 7º XIII),
 //   com a tolerância de 10 min/dia do art. 58 §1º.
 // • Hora extra 100%: trabalho em dia de FOLGA da escala (repouso) ou FERIADO sem compensação (Lei 605/49, Súm. 146 TST).
 // • Adicional noturno 20% das 22h às 5h (art. 73), com a hora noturna reduzida de 52min30s (art. 73 §1º);
@@ -829,7 +837,7 @@ function calcFolhaLinha(c, ctx){
   const folgaNoDia=(ds)=>{ if(!fc.escala||c.unidade==null) return false; const a=diaEscala(fc.escala,fc.escalaOv,c.unidade,ds,wdDe(ds)).find(x=>String(x.pid)===String(c.id)&&x.tipo==="clt"); return !!(a&&a.turno==="folga"); };
   const dias=meus.map(x=>{ const ds=String(x.dia||""); const r=/^\d{4}-\d{2}-\d{2}$/.test(ds)?apurarDiaCLT(x.punches,{folga:folgaNoDia(ds),feriado:ehFeriado(ds,feriados)}):null; return r?{...r,data:ds,punches:x.punches}:null; })
     .filter(Boolean).sort((a,b)=>a.data.localeCompare(b.data));
-  // limite semanal de 44h: o que passar (fora o que já foi extra no dia) também é extra 50%
+  // limite semanal de 44h: o que passar (fora o que já foi extra no dia) também é extra 60%
   const porSemana={}; dias.forEach(d=>{ if(d.folga||d.feriado) return; const [y,m,dd]=d.data.split("-").map(Number); const k=ymd(segDaSemana(new Date(y,m-1,dd))); porSemana[k]=(porSemana[k]||0)+Math.min(d.legal-d.ext50, JORNADA_CLT); });
   const extSemanal=Object.values(porSemana).reduce((s,v)=>s+Math.max(0,v-SEMANA_CLT),0);
   const somaD=(k)=>dias.reduce((s,d)=>s+(d[k]||0),0);
@@ -864,15 +872,16 @@ function calcFolhaLinha(c, ctx){
     salario=Math.round(vd*(dias+fPD.length)*100)/100; diasContrato=dias; }
   const vHora=salarioMes? salarioMes/220 : 0;        // hora normal (44h/sem → 220h/mês)
   const vDia =salarioMes? salarioMes/30  : 0;        // valor do dia (base da falta e do DSR)
-  const he50Val=(extrasMin/60)*vHora*1.5, he100Val=(extras100Min/60)*vHora*2;
-  const heNotVal=(extNot50Min/60)*vHora*0.2*0.5 + (extNot100Min/60)*vHora*0.2*1;   // adicional noturno sobre a extra (OJ 97)
+  const he50Val=(extrasMin/60)*vHora*(1+HE_PERC), he100Val=(extras100Min/60)*vHora*2;
+  const heNotVal=(extNot50Min/60)*vHora*0.2*HE_PERC + (extNot100Min/60)*vHora*0.2*1;   // adicional noturno sobre a extra (OJ 97)
   const extrasCalc=he50Val+he100Val+heNotVal;
   const extraOverride = cltExtraAjuste[c.id+"|"+ymRef];
   const extrasVal = extraOverride!=null ? Number(extraOverride) : (porDia ? 0 : extrasCalc);   // sem registro, pago por dia: sem horas extras
   const extrasEditado = extraOverride!=null;
   const notVal=porDia ? 0 : (notMin/60)*vHora*0.2;               // adicional noturno 20% sobre a hora noturna reduzida (art. 73)
   // DSR sobre extras e adicional noturno: (extras + noturno) ÷ dias úteis × (domingos + feriados) do período
-  let diasUteis=0, diasDSR=0; if(fc.ini&&fc.fim) datasEntre(fc.ini,fc.fim).forEach(ds=>{ if(wdDe(ds)===6||ehFeriado(ds,feriados)) diasDSR++; else diasUteis++; });
+  // conta só os dias de contrato no mês (quem entrou no dia 03 não tem os domingos/feriados de antes da admissão)
+  let diasUteis=0, diasDSR=0; if(fc.ini&&fc.fim) datasEntre((c.admissao&&c.admissao>fc.ini)?c.admissao:fc.ini, (c.fimContrato&&c.fimContrato<fc.fim)?c.fimContrato:fc.fim).forEach(ds=>{ if(wdDe(ds)===6||ehFeriado(ds,feriados)) diasDSR++; else diasUteis++; });
   const dsrReflexo = diasUteis>0 ? Math.round(((extrasVal+notVal)/diasUteis*diasDSR)*100)/100 : 0;
   const dos=getDossie("clt-"+c.id);
   const faltasManuais=(dos.faltas||[]).filter(x=>x.tipo==="falta" && x.descontar && naData(x.data)).map(x=>x.data);
@@ -884,7 +893,14 @@ function calcFolhaLinha(c, ctx){
   const semanasFalta=new Set(faltaDatas.map(d=>{ const [y,m,dd]=d.split("-").map(Number); return ymd(segDaSemana(new Date(y,m-1,dd))); }));
   const nDSR=porDia ? 0 : semanasFalta.size;                      // política escolhida: perde 1 DSR por semana com falta
   const descFaltas=porDia?porDia.descFaltas:nFaltas*vDia, descDSR=porDia?0:nDSR*vDia;   // por dia: 1 diária por falta (sem DSR)
-  const descAtrasos=porDia ? 0 : atrasosD.reduce((s,x)=>s+vHora*(Number(x.horas)||0),0);
+  const combinadoMes=Number(c.salarioCombinado||0);
+  // CLT+ com salário combinado: folha no padrão da contabilidade — atrasos do ponto descontados, INSS do empregado
+  // e gratificação = o que faltar para o líquido chegar ao combinado (não abaixa extras: se passar, recebe mais).
+  const modoContab = !porDia && combinadoMes>0 && ehCltMais(c, CLT_MAIS_ENV.v);
+  let atrasosPonto=[];
+  if(modoContab && fc.escala){ const tem=new Set(atrasosD.map(x=>x.data)); atrasosPonto=atrasosPontoDe(c, dias.filter(d=>!naData||naData(d.data)), fc.escala, fc.escalaOv).filter(a=>!tem.has(a.data)); }
+  const atrasosPontoMin=atrasosPonto.reduce((s,a)=>s+a.min,0);
+  const descAtrasos=porDia ? 0 : atrasosD.reduce((s,x)=>s+vHora*(Number(x.horas)||0),0) + Math.round(Math.round(atrasosPontoMin/60*100)/100*vHora*100)/100;   // horas com 2 casas, como a contabilidade
   // Vale Transporte
   //  • Cadastro com VALOR POR DIA (novo): VT do mês = valor do dia × dias de trabalho na escala do período (folgas fora).
   //    As faltas de um mês são descontadas do VT no mês SEGUINTE (o VT é pago adiantado).
@@ -914,27 +930,34 @@ function calcFolhaLinha(c, ctx){
     vtDia = vt>0 ? vt/(diasEscalados||22) : 0;
   }
   const vtLiquido = vtDiaCad>0 ? Math.round(Math.max(0,vt-vtFaltasValor)*100)/100 : vt;   // VT a pagar no mês
-  const vtDesconto = (vtLiquido>0 && !porDia) ? Math.min(salario*0.06, vtLiquido) : 0;   // 6% é desconto legal da CLT: não vale para quem não é registrado
+  const vtDesconto = (vtLiquido>0 && !porDia && !modoContab) ? Math.min(salario*0.06, vtLiquido) : 0;   // CLT+ combinado: a contabilidade fecha o líquido sem o 6%   // 6% é desconto legal da CLT: não vale para quem não é registrado
   if(!(vtDiaCad>0)) descVTFaltas = vt>0 ? Math.min(Math.max(0,vt-vtDesconto), nFaltas*vtDia) : 0;
   // VT das faltas do mês anterior maior que o VT deste mês (ex.: rescisão com poucos dias): o que sobra sai do salário
   let vtFaltasExced=0; if(vtDiaCad>0 && vtFaltasAnt>0){ vtFaltasExced=Math.round(Math.max(0, vtFaltasAnt*vtDia - vtFaltasValor)*100)/100; descVTFaltas=vtFaltasExced; }
-  const descontos=descFaltas+descDSR+descAtrasos+vtDesconto+descVTFaltas;
+  let descontos=descFaltas+descDSR+descAtrasos+vtDesconto+descVTFaltas;
   // Salário combinado com a Diretoria: se salário + extras + adicional noturno + gorjetas do mês não alcançarem o combinado, a diferença vira "reposição".
   const gorjeta=Number(gorjetasCLT[c.id+"|"+ymRef]||0);
   // o combinado também é proporcional aos dias de contrato no mês (quem entra no dia 27 não tem garantia do mês inteiro)
-  const combinadoMes=Number(c.salarioCombinado||0);
-  const combinado=porDia ? 0 : (combinadoMes>0 && diasContrato<30) ? Math.round(combinadoMes*diasContrato/30*100)/100 : combinadoMes;
+  // CLT+ (padrão contabilidade): o combinado é LÍQUIDO e vale cheio no mês da admissão; faltas reduzem o combinado.
+  const combinado=porDia ? 0 : modoContab ? Math.max(0, Math.round((combinadoMes-descFaltas-descDSR)*100)/100) : (combinadoMes>0 && diasContrato<30) ? Math.round(combinadoMes*diasContrato/30*100)/100 : combinadoMes;
   const recebido=salario+extrasVal+notVal+dsrReflexo+gorjeta;
-  const reposicao=combinado>0 ? Math.max(0, Math.round((combinado-recebido)*100)/100) : 0;
+  let reposicao=0, inss=0, inssBase=0;
+  if(modoContab){
+    const descLeg=descFaltas+descDSR+descAtrasos;   // rubricas de desconto que reduzem a base do INSS
+    const baseAlvo=baseParaLiquido(combinado);
+    reposicao=Math.max(0, Math.round((baseAlvo+descLeg-recebido)*100)/100);
+    inssBase=Math.max(0, Math.round((salario+extrasVal+notVal+dsrReflexo+reposicao-descLeg)*100)/100);
+    inss=inssDe(inssBase); descontos+=inss;
+  } else reposicao=combinado>0 ? Math.max(0, Math.round((combinado-recebido)*100)/100) : 0;
   // rescisão: só no mês do último dia de trabalho
   const rescisao = (c.demissao && c.demissao.data && (!fc.ini||c.demissao.data>=fc.ini) && (!fc.fim||c.demissao.data<=fc.fim)) ? calcRescisao(c, salarioMes) : null;
   let liquido=salario+extrasVal+notVal+dsrReflexo+reposicao-descontos+(rescisao?rescisao.total:0);
   if(rescisao && liquido<0){ // desconto do aviso não cumprido limitado ao que há a receber (não gera saldo negativo)
     const corte=Math.min(-liquido, rescisao.desc); if(corte>0){ let resta=corte; rescisao.descontos=rescisao.descontos.map(x=>{ if((x.k!=="avisodesc"&&x.k!=="art480")||resta<=0) return x; const c2=Math.min(resta,x.valor); resta-=c2; return {...x,valor:Math.round((x.valor-c2)*100)/100,ref:x.ref+" (limitado ao saldo)"}; }); rescisao.desc=Math.round((rescisao.desc-corte)*100)/100; rescisao.total=Math.round((rescisao.prov-rescisao.desc)*100)/100; liquido+=corte; } }
-  return { id:c.id, rescisao, porDia, demitidoEm:(c.demissao&&c.demissao.data)||"", nome:c.nome, foto:c.foto, pix:c.pix, escala:c.escala, salario, vHora, gorjeta, combinado, combinadoMes, recebido, reposicao,
+  return { id:c.id, rescisao, porDia, demitidoEm:(c.demissao&&c.demissao.data)||"", nome:c.nome, foto:c.foto, pix:c.pix, escala:c.escala, salario, vHora, gorjeta, combinado, combinadoMes, recebido, reposicao, modoContab, inss, inssBase, atrasosPonto, atrasosPontoMin, fgtsMes:modoContab?Math.round(inssBase*0.08*100)/100:0,
     extrasMin, extras100Min, extrasHoras:extrasMin+extras100Min, extrasVal, extrasEditado, notMin, notRelMin, notVal, extSemanal, extNot50Min, extNot100Min,
     he50Val, he100Val, heNotVal, dsrReflexo, diasUteis, diasDSR, dias, cpf:c.cpf||"", cargo:c.cargo||"", admissao:c.admissao||"", unidade:c.unidade, vinculo:c.vinculo||"clt",
-    atrasosDatas:atrasosD.map(x=>x.data), atrasosHoras:atrasosD.reduce((s,x)=>s+(Number(x.horas)||0),0), descAtrasos,
+    atrasosDatas:atrasosD.map(x=>x.data), atrasosHoras:atrasosD.reduce((s,x)=>s+(Number(x.horas)||0),0)+atrasosPontoMin/60, descAtrasos,
     faltasQtd:nFaltas, dsrQtd:nDSR, faltaDatas, descFaltas, descDSR, atrasosQtd:atrasosD.length,
     salarioMes, diasContrato, vt, vtDesconto, vtDia, vtDias, vtPorDia:vtDiaCad>0, vtFaltasAnt, vtMesAnt, descVTFaltas, vtFaltasExced, vtFaltasValor, vtFaltasAntDatas, vtLiquido, vtDatas, descontos, liquido, semSalario:!salario };
 }
@@ -1476,6 +1499,7 @@ function StoreProvider({children}) {
   const [modeloContratoPJ,setModeloContratoPJ]=usePersist("modeloContratoPJ",null);   // null = modelo padrão
   const [empresaContratante,setEmpresaContratante]=usePersist("empresaContratante",{});
   const [envContab,setEnvContab]=usePersist("envioContabilidade",{});   // admissões enviadas à contabilidade
+  CLT_MAIS_ENV.v=envContab||{};
   const [apontContab,setApontContab]=usePersist("apontamentosContab",[]);   // apontamentos da folha enviados à contabilidade
   const [finCfg,setFinCfg]=usePersist("financeiroCfg",{});             // e-mails do financeiro (aviso de nota fiscal PJ)
   const [contabCfg,setContabCfg]=usePersist("contabilidadeCfg",{});     // e-mail da contabilidade, empresa/CNPJ por unidade
@@ -2811,9 +2835,9 @@ function HistoricoPontoDia({ambiente, casa}){
   const dm=(d)=>d.slice(8)+"/"+d.slice(5,7); const WD=["seg","ter","qua","qui","sex","sáb","dom"];
   const rotPer=ini===fim?fmtDataBR(ini):fmtDataBR(ini)+" a "+fmtDataBR(fim);
   const exportar=()=>{ const q=(v)=>'"'+String(v??"").replace(/"/g,'""')+'"'; let cab, rows;
-    if(ver==="pessoas"){ cab=["Colaborador","Cargo","Casa","Dias trabalhados","Horas trabalhadas","Dias com HE","HE 50%","HE 100%","Dias com adic. noturno","Adic. noturno","Faltas","Atrasos","Atraso total (min)","Sem saída","Datas com HE","Datas com noturno","Datas de falta"];
+    if(ver==="pessoas"){ cab=["Colaborador","Cargo","Casa","Dias trabalhados","Horas trabalhadas","Dias com HE","HE 60%","HE 100%","Dias com adic. noturno","Adic. noturno","Faltas","Atrasos","Atraso total (min)","Sem saída","Datas com HE","Datas com noturno","Datas de falta"];
       rows=porPessoa.map(p=>[p.nome,p.cargo,[...p.casas].join(", "),p.dias,fmtHoras(p.trab),p.diasExtra.length,p.ext50?fmtHoras(p.ext50):"",p.ext100?fmtHoras(p.ext100):"",p.diasNot.length,p.not?fmtHoras(p.not):"",p.faltas.length,p.atrasos.length,p.atrasoMin||"",p.inc||"",p.diasExtra.map(dm).join(" "),p.diasNot.map(dm).join(" "),p.faltas.map(dm).join(" ")]); }
-    else { cab=["Data","Dia","Colaborador","Cargo","Casa","Previsto","Entrada","Saída intervalo","Volta intervalo","Saída","Trabalhado","Pausa","HE 50%","HE 100%","Adic. noturno","Atraso (min)","Situação"];
+    else { cab=["Data","Dia","Colaborador","Cargo","Casa","Previsto","Entrada","Saída intervalo","Volta intervalo","Saída","Trabalhado","Pausa","HE 60%","HE 100%","Adic. noturno","Atraso (min)","Situação"];
       rows=vis.map(x=>[fmtDataBR(x.data),WD[wdDe(x.data)],x.nome,x.cargo,x.casa,x.previsto,hm(x.ent),x.pausa?hm(x.pausa.ini):"",x.pausa&&x.pausa.fim!=null?hm(x.pausa.fim):"",hm(x.sai),fmtHoras(x.trab),fmtHoras(x.pausaMin),x.ext50?fmtHoras(x.ext50):"",x.ext100?fmtHoras(x.ext100):"",x.not?fmtHoras(x.not):"",x.atraso||"",x.sit]); }
     baixarBlob(new Blob(["﻿"+[cab.map(q).join(";"),...rows.map(r=>r.map(q).join(";"))].join("\n")],{type:"text/csv;charset=utf-8"}),"Ponto "+ini+(ini!==fim?" a "+fim:"")+(casaNome?" - "+casaNome:"")+(ver==="pessoas"?" - por colaborador":"")+".csv"); };
   const thc="px-3 py-2.5 font-semibold text-xs bg-white whitespace-nowrap";
@@ -2832,7 +2856,7 @@ function HistoricoPontoDia({ambiente, casa}){
     </div>
     <div className="px-5 py-2 flex flex-wrap gap-2 text-xs border-b border-slate-50" aria-label="Resumo do período">
       <Badge tone="slate">{porPessoa.length} pessoa(s) · {vis.filter(x=>!x.semPonto).length} dia(s) trabalhado(s) · {fmtHoras(tot.trab)} trabalhadas</Badge>
-      {!ehFree && <Badge tone={tot.diasExtra?"green":"slate"}>{tot.diasExtra} dia(s) com hora extra{tot.e50?" · 50%: "+fmtHoras(tot.e50):""}{tot.e100?" · 100%: "+fmtHoras(tot.e100):""}</Badge>}
+      {!ehFree && <Badge tone={tot.diasExtra?"green":"slate"}>{tot.diasExtra} dia(s) com hora extra{tot.e50?" · 60%: "+fmtHoras(tot.e50):""}{tot.e100?" · 100%: "+fmtHoras(tot.e100):""}</Badge>}
       {!ehFree && <Badge tone={tot.diasNot?"violet":"slate"}>{tot.diasNot} dia(s) com adicional noturno{tot.not?" · "+fmtHoras(tot.not):""}</Badge>}
       {!ehFree && tot.faltas>0 && <Badge tone="red">{tot.faltas} falta(s)</Badge>}
       {!ehFree && tot.atestados>0 && <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700">{tot.atestados} dia(s) de atestado</span>}
@@ -2848,7 +2872,7 @@ function HistoricoPontoDia({ambiente, casa}){
         <td className="px-3 py-2 text-slate-600">{[...p.casas].join(", ")}</td>
         <td className="px-3 py-2 tabular-nums">{p.dias}</td><td className="px-3 py-2 tabular-nums font-bold">{fmtHoras(p.trab)}</td>
         {ehFree ? <td className="px-3 py-2">{p.valor?<Badge tone="free">{fmtBRL(p.valor)}</Badge>:"—"}</td> : <>
-        <td className="px-3 py-2">{p.diasExtra.length?<><Badge tone="green">{p.diasExtra.length} dia(s){p.ext50?" · 50% "+fmtHoras(p.ext50):""}{p.ext100?" · 100% "+fmtHoras(p.ext100):""}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.diasExtra.map(dm).join(", ")}</div></>:<span className="text-xs text-slate-400">Não</span>}</td>
+        <td className="px-3 py-2">{p.diasExtra.length?<><Badge tone="green">{p.diasExtra.length} dia(s){p.ext50?" · 60% "+fmtHoras(p.ext50):""}{p.ext100?" · 100% "+fmtHoras(p.ext100):""}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.diasExtra.map(dm).join(", ")}</div></>:<span className="text-xs text-slate-400">Não</span>}</td>
         <td className="px-3 py-2">{p.diasNot.length?<><Badge tone="violet">{p.diasNot.length} dia(s) · {fmtHoras(p.not)}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.diasNot.map(dm).join(", ")}</div></>:<span className="text-xs text-slate-400">Não</span>}</td>
         <td className="px-3 py-2">{p.faltas.length?<><Badge tone="red">{p.faltas.length}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.faltas.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}{(p.atests||[]).length>0&&<div className="mt-1"><span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-100 text-sky-700">{p.atests.length} atestado</span><div className="text-[10px] text-sky-700 mt-0.5">{p.atests.map(dm).join(", ")}</div></div>}</td>
         <td className="px-3 py-2">{p.atrasos.length?<><Badge tone="amber">{p.atrasos.length} · {fmtHoras(p.atrasoMin)}</Badge><div className="text-[10px] text-slate-500 mt-0.5">{p.atrasos.map(dm).join(", ")}</div></>:<span className="text-slate-300">—</span>}</td>
@@ -2868,14 +2892,14 @@ function HistoricoPontoDia({ambiente, casa}){
           <td className="px-3 py-2 tabular-nums">{hm(x.sai)}</td>
           <td className="px-3 py-2 tabular-nums font-bold text-slate-900">{x.trab?fmtHoras(x.trab):"—"}</td>
           {ehFree ? <td className="px-3 py-2">{x.valor!=null?<Badge tone="free">{fmtBRL(x.valor)}</Badge>:"—"}</td> : <>
-          <td className="px-3 py-2">{x.ext50+x.ext100>0 ? <div className="flex flex-col gap-0.5">{x.ext50>0&&<Badge tone="green">Sim · +{fmtHoras(x.ext50)} (50%)</Badge>}{x.ext100>0&&<Badge tone="amber">Sim · +{fmtHoras(x.ext100)} (100%)</Badge>}</div> : <span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
+          <td className="px-3 py-2">{x.ext50+x.ext100>0 ? <div className="flex flex-col gap-0.5">{x.ext50>0&&<Badge tone="green">Sim · +{fmtHoras(x.ext50)} (60%)</Badge>}{x.ext100>0&&<Badge tone="amber">Sim · +{fmtHoras(x.ext100)} (100%)</Badge>}</div> : <span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
           <td className="px-3 py-2">{x.not>0?<Badge tone="violet">{fmtHoras(x.not)}</Badge>:<span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
           <td className="px-3 py-2">{x.atraso>0?<Badge tone="red">{x.atraso} min</Badge>:<span className="text-slate-300">—</span>}</td></>}
           <td className="px-3 py-2">{x.folga&&x.semPonto ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">Folga</span> : x.atestado ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700 whitespace-nowrap">Atestado (abonado)</span> : <span className="whitespace-nowrap"><Badge tone={x.falta?"red":x.completo?"green":"amber"}>{x.sit}</Badge></span>}{x.ajuste&&<div className="text-[10px] text-slate-400 mt-0.5">com ajuste/lançado pelo gestor</div>}</td>
         </tr>)}
         {vis.length===0 && <tr><td colSpan={12} className="px-4 py-8 text-center text-slate-400">{busca||so?"Ninguém com esse filtro no período.":"Nenhum ponto nem escalado no período"+(casaNome?" nesta casa":"")+"."}</td></tr>}
       </tbody></table>}</RolagemX>
-    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 50% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. Linha laranja = folga na escala · vermelha piscando = falta · azul piscando = atestado. A casa é a escolhida nos botões do topo.</div>
+    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 60% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. Linha laranja = folga na escala · vermelha piscando = falta · azul piscando = atestado. A casa é a escolhida nos botões do topo.</div>
   </Card>; }
 function PontoLive() {
   const { registros:registrosAll, clts, freelas, unidades, escala, escalaOv, pontoHist, valorFreela } = useStore();
@@ -4175,7 +4199,7 @@ function Relatorios() {
       return {cols:["Colaborador","Vínculo","Admissão","Dias de contrato","Dias na escala","Dias trabalhados (ponto)","Faltas","Datas das faltas","Atestados","Atrasos"], rows, tot:[4,5,6,8,9],
         nota:"Dias na escala = dias de trabalho previstos (folgas fora) dentro do contrato. Dias trabalhados = dias com entrada e saída no ponto. Faltas = escalado sem ponto e sem atestado (a partir da data de início do controle em Configurações)."}; },
     extras:()=>{ const rows=folha.filter(({l})=>l.extrasMin+l.extras100Min>0||l.extrasVal>0).map(({c,l})=>[S(c.nome),S(vinc(c)),H(l.extrasMin),H(l.extras100Min),H(l.extSemanal),B(l.extrasVal),S(l.extrasEditado?"valor ajustado à mão":"")]);
-      return {cols:["Colaborador","Vínculo","HE 50%","HE 100% (folga/feriado)","Acima de 44h/sem","Valor das extras","Obs."], rows, tot:[2,3,4,5], nota:"Horas extras do mês pelas batidas reais (CLT art. 59): 50% em dia normal e acima de 44h na semana; 100% em folga da escala ou feriado."}; },
+      return {cols:["Colaborador","Vínculo","HE 60%","HE 100% (folga/feriado)","Acima de 44h/sem","Valor das extras","Obs."], rows, tot:[2,3,4,5], nota:"Horas extras do mês pelas batidas reais (CLT art. 59): 60% em dia normal e acima de 44h na semana; 100% em folga da escala ou feriado."}; },
     noturno:()=>{ const rows=folha.filter(({l})=>l.notMin>0).map(({c,l})=>[S(c.nome),S(vinc(c)),H(l.notRelMin),H(l.notMin),B(l.notVal)]);
       return {cols:["Colaborador","Vínculo","Horas no relógio (22h–5h)","Horas noturnas (reduzidas)","Adicional 20%"], rows, tot:[2,3,4], nota:"Art. 73 CLT: trabalho entre 22h e 5h, hora noturna reduzida de 52min30s, adicional de 20%."}; },
     banco:()=>{ const rows=salariados.filter(c=>c.vinculo!=="confianca").map(c=>{ const meus=apur.filter(x=>x.nome===c.nome); const ex=meus.reduce((s,x)=>s+(x.extras||0)+(x.extras100||0),0), at=meus.reduce((s,x)=>s+(x.atraso||0),0); return [S(c.nome),S(vinc(c)),H(ex),H(at),{v:ex-at,t:"saldo"}]; });
@@ -4256,7 +4280,7 @@ function Relatorios() {
         y-=52;
         // declaração e assinaturas
         const decl="Declaro que as marcações acima correspondem à minha jornada de trabalho no período, incluindo os horários de entrada, intervalos e saída.";
-        txt(decl,M,y,{size:8}); y-=12; txt("* Horas extras a 100% (folga da escala ou feriado). Demais: 50%. Horários em hora local; pausas não contam como trabalhado.",M,y,{size:7,cor:C.cinza}); y-=10; txt("Divergências devem ser apontadas antes da assinatura (Ajustes de ponto).",M,y,{size:7,cor:C.cinza});
+        txt(decl,M,y,{size:8}); y-=12; txt("* Horas extras a 100% (folga da escala ou feriado). Demais: 60%. Horários em hora local; pausas não contam como trabalhado.",M,y,{size:7,cor:C.cinza}); y-=10; txt("Divergências devem ser apontadas antes da assinatura (Ajustes de ponto).",M,y,{size:7,cor:C.cinza});
         y=Math.min(y-34,120);
         [[c.nome,"Colaborador(a)",M],[emp.razao||"Empresa","Empresa / responsável",W/2+10]].forEach(([n,r,x])=>{ pg.drawLine({start:{x,y},end:{x:x+W/2-M-20,y},thickness:0.7,color:C.txt}); txt(limpo(n).slice(0,48),x,y-11,{size:8,bold:true}); txt(r,x,y-21,{size:7,cor:C.cinza}); });
         txt("Data: ____/____/________",M,y-40,{size:8}); txt("Data: ____/____/________",W/2+10,y-40,{size:8});
@@ -4646,12 +4670,13 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
             if(Number(mc.desc6)>0) desc.push(["Vale-transporte 6%","",Number(mc.desc6)]); if(Number(mc.desconto)>0) desc.push(["Outros descontos",mc.obs||"",Number(mc.desconto)]); }
           else if(d){ prov.push(["Salário base",d.diasContrato<30?d.diasContrato+"/30 dias":"mês",d.salario]);
             if(d.extrasEditado){ if(d.extrasVal) prov.push(["Horas extras (ajustado)",fmtHoras(d.extrasHoras),d.extrasVal]); }
-            else { if(d.he50Val>0) prov.push(["Hora extra 50%",fmtHoras(d.extrasMin),d.he50Val]); if(d.he100Val>0) prov.push(["Hora extra 100% (folga/feriado)",fmtHoras(d.extras100Min),d.he100Val]); if(d.heNotVal>0) prov.push(["Adic. noturno s/ hora extra","",d.heNotVal]); }
+            else { if(d.he50Val>0) prov.push(["Hora extra 60%",fmtHoras(d.extrasMin),d.he50Val]); if(d.he100Val>0) prov.push(["Hora extra 100% (folga/feriado)",fmtHoras(d.extras100Min),d.he100Val]); if(d.heNotVal>0) prov.push(["Adic. noturno s/ hora extra","",d.heNotVal]); }
             if(d.notVal>0) prov.push(["Adicional noturno 20%",fmtHoras(d.notMin),d.notVal]);
             if(d.dsrReflexo>0) prov.push(["DSR s/ extras e noturno",d.diasDSR+"/"+d.diasUteis,d.dsrReflexo]);
-            if(d.reposicao>0) prov.push(["Complemento salário combinado",fmtBRL(d.combinado),d.reposicao]);
+            if(d.reposicao>0) prov.push([d.modoContab?"Gratificação (complemento até o combinado)":"Complemento salário combinado",fmtBRL(d.modoContab?d.combinadoMes:d.combinado),d.reposicao]);
             if(d.descFaltas>0) desc.push(["Faltas",d.faltasQtd+" dia(s)",d.descFaltas]); if(d.descDSR>0) desc.push(["DSR perdido",d.dsrQtd+" sem.",d.descDSR]);
             if(d.descAtrasos>0) desc.push(["Atrasos",fmtHoras(Math.round((d.atrasosHoras||0)*60)),d.descAtrasos]);
+            if(d.inss>0) desc.push(["INSS",fmtBRL(d.inssBase),d.inss]);
             if(d.vtDesconto>0) desc.push(["Vale-transporte 6%","",d.vtDesconto]); if(d.descVTFaltas>0) desc.push(["VT dias de falta (mês ant.)",String(d.vtFaltasAnt||""),d.descVTFaltas]); }
           else prov.push([l.rescisao?"Saldo de salário":"Salário mensal",l.rescisao?"até "+fmtDataBR(l.rescisao.data):"mês",l.rescisao?Math.round((Number(l.previstoOrig||0)-l.rescisao.total)*100)/100:l.previstoOrig]);
           const rc=(d&&!mc&&d.rescisao)||(!d&&!mc&&l.rescisao)||null;
@@ -5379,11 +5404,13 @@ function PagamentoSalariados({ modo, ini, fim, uni }){
                     {d.extrasVal>0 && L(`Horas extras (${fmtHoras(d.extrasHoras)})`,"+"+fmtBRL(d.extrasVal),"text-emerald-600")}
                     {d.notVal>0 && L("Adicional noturno","+"+fmtBRL(d.notVal),"text-emerald-600")}
                     {d.dsrReflexo>0 && L("DSR sobre extras/noturno","+"+fmtBRL(d.dsrReflexo),"text-emerald-600")}
-                    {d.reposicao>0 && L(`Complemento do salário combinado (${fmtBRL(d.combinado)}${d.combinadoMes!==d.combinado?` = ${fmtBRL(d.combinadoMes)} ÷ 30 × ${d.diasContrato} dias`:""})`,"+"+fmtBRL(d.reposicao),"text-emerald-600","Complemento de "+l.nome)}
-                    {d.vt>0 && L(`Desconto VT 6% (VT ${d.vtPorDia?`${d.vtDias} dias × ${fmtBRL(d.vtDia)} = `:""}${fmtBRL(d.vt)}, pago à parte)`,"-"+fmtBRL(d.vtDesconto),"text-rose-600")}
+                    {d.reposicao>0 && d.modoContab && L(`Gratificação — complemento até o líquido combinado de ${fmtBRL(d.combinadoMes)}${d.combinado!==d.combinadoMes?` (− faltas = ${fmtBRL(d.combinado)})`:""}`,"+"+fmtBRL(d.reposicao),"text-emerald-600","Complemento de "+l.nome)}
+                    {d.reposicao>0 && !d.modoContab && L(`Complemento do salário combinado (${fmtBRL(d.combinado)}${d.combinadoMes!==d.combinado?` = ${fmtBRL(d.combinadoMes)} ÷ 30 × ${d.diasContrato} dias`:""})`,"+"+fmtBRL(d.reposicao),"text-emerald-600","Complemento de "+l.nome)}
+                    {d.vt>0 && !d.modoContab && L(`Desconto VT 6% (VT ${d.vtPorDia?`${d.vtDias} dias × ${fmtBRL(d.vtDia)} = `:""}${fmtBRL(d.vt)}, pago à parte)`,"-"+fmtBRL(d.vtDesconto),"text-rose-600")}
                     {d.descVTFaltas>0 && L(`VT de ${d.vtFaltasAnt||d.faltasQtd} falta(s)${d.vtPorDia?" de "+fmtCompetencia(d.vtMesAnt):""}`,"-"+fmtBRL(d.descVTFaltas),"text-rose-600")}
                     {descFaltasDSR>0 && L(`Faltas (${d.faltasQtd}${d.dsrQtd?` + ${d.dsrQtd} DSR`:""})`,"-"+fmtBRL(descFaltasDSR),"text-rose-600")}
-                    {d.descAtrasos>0 && L("Atrasos","-"+fmtBRL(d.descAtrasos),"text-rose-600")}
+                    {d.descAtrasos>0 && L("Atrasos"+(d.atrasosHoras?" ("+fmtHoras(Math.round(d.atrasosHoras*60))+")":""),"-"+fmtBRL(d.descAtrasos),"text-rose-600")}
+                    {d.inss>0 && L(`INSS (base ${fmtBRL(d.inssBase)} · tabela 2026)`,"-"+fmtBRL(d.inss),"text-rose-600","INSS de "+l.nome)}
                     {d.rescisao && <div className="mt-2 pt-2 border-t border-dashed border-rose-200" aria-label={"Rescisão de "+l.nome}><DetalheRescisao r={d.rescisao}/></div>}
                     {!d.rescisao && d.demitidoEm && <div className="mt-2 pt-2 border-t border-dashed border-slate-200 text-[11px] text-slate-500" aria-label={"Rescisão de "+l.nome}>Desligado(a) em {fmtDataBR(d.demitidoEm)}. {d.vinculo==="fixo"?"Freela Fixo não tem verbas rescisórias: recebe só os dias até o último dia (salário base acima).":"Sem verbas rescisórias neste mês (salário não cadastrado ou desligamento em outro mês)."}</div>}
                   </>; })()}
@@ -5992,7 +6019,7 @@ function Financeiro() {
       wc.columns=[{width:30},{width:16},{width:12},{width:12},{width:16},{width:16},{width:16},{width:14},{width:16},{width:16},{width:18},{width:22}];
       wc.mergeCells("A1:L1"); const tc=wc.getCell("A1"); tc.value=`${titulo} — ${uNome}`; tc.font={bold:true,size:15,color:{argb:"FF1E1B4B"}};
       wc.mergeCells("A2:L2"); wc.getCell("A2").value=`Período: ${fmtDataBR(ini)} a ${fmtDataBR(fim)}`; wc.getCell("A2").font={italic:true,color:{argb:"FF64748B"}};
-      const hc=wc.addRow(["Colaborador","Salário base","HE 50% (h)","HE 100% (h)","Valor extras","Adic. noturno","DSR s/ HE e AN","Gorjetas","Reposição","Descontos","Líquido a pagar","Pix"]);
+      const hc=wc.addRow(["Colaborador","Salário base","HE 60% (h)","HE 100% (h)","Valor extras","Adic. noturno","DSR s/ HE e AN","Gorjetas","Reposição","Descontos","Líquido a pagar","Pix"]);
       hc.eachCell(cell=>{ cell.font={bold:true,color:{argb:"FFFFFFFF"}}; cell.fill={type:"pattern",pattern:"solid",fgColor:{argb:cabecor}}; cell.alignment={horizontal:"center"}; });
       linhas.forEach(l=>{ const r=wc.addRow([l.nome,l.salario,fmtHoras(l.extrasMin),fmtHoras(l.extras100Min),l.extrasVal,l.notVal,l.dsrReflexo||0,l.gorjeta||0,l.reposicao||0,-l.descontos,l.liquido,l.pix||""]);
         [2,5,6,7,8,9,10,11].forEach(i=>r.getCell(i).numFmt='"R$" #,##0.00'); r.getCell(11).font={bold:true}; });
@@ -6075,7 +6102,7 @@ function Financeiro() {
       </Select></Field>
       {(aba==="clt"||aba==="fixo") && <div className="flex-1 min-w-[240px]"><Field label="Feriados da cidade/estado (além dos nacionais)"><Input value={feriadosExtras||""} onChange={e=>setFeriadosExtras(e.target.value)} placeholder="Ex.: 01-25, 07-09, 2026-06-04" aria-label="Feriados da cidade/estado"/></Field></div>}
     </div>
-    {(aba==="clt"||aba==="fixo") && <p className="text-[11px] text-slate-400 mt-2">Extras 50% acima de 8h/dia e de 44h/semana (tolerância 10 min) · 100% em folga da escala e feriado · adicional noturno 20% das 22h às 5h com hora de 52m30s e prorrogação · DSR sobre extras e noturno · faltas da escala descontadas com o DSR da semana.</p>}
+    {(aba==="clt"||aba==="fixo") && <p className="text-[11px] text-slate-400 mt-2">Extras 60% acima de 8h/dia e de 44h/semana (tolerância 10 min) · 100% em folga da escala e feriado · adicional noturno 20% das 22h às 5h com hora de 52m30s e prorrogação · DSR sobre extras e noturno · faltas da escala descontadas com o DSR da semana.</p>}
     </Card>
 
     {aba==="geral" ? <RelatorioFinanceiro ini={ini} fim={fim} uni={uni} modo="financeiro"/> : <>
@@ -6139,7 +6166,7 @@ function Financeiro() {
                 <input type="number" defaultValue={Math.round(l.extrasVal*100)/100} key={l.extrasVal} onBlur={e=>setCltExtra(l.id,(ini||hojeStr()).slice(0,7), e.target.value)} title="Valor das horas extras (editável)" className={cx("w-20 px-2 py-1 rounded-lg border text-sm", l.extrasEditado?"border-amber-300 bg-amber-50":"border-slate-200")}/>
                 {l.extrasEditado && <span className="text-[10px] text-amber-600" title="Ajustado manualmente">editado</span>}
               </div>
-              {(l.extrasMin>0||l.extras100Min>0) && <div className="text-[10px] text-slate-400 mt-0.5">{l.extrasMin>0?"50%: "+fmtHoras(l.extrasMin):""}{l.extrasMin>0&&l.extras100Min>0?" · ":""}{l.extras100Min>0?"100%: "+fmtHoras(l.extras100Min):""}{l.extSemanal>0?" (inclui "+fmtHoras(l.extSemanal)+" acima de 44h/sem)":""}</div>}</td>
+              {(l.extrasMin>0||l.extras100Min>0) && <div className="text-[10px] text-slate-400 mt-0.5">{l.extrasMin>0?"60%: "+fmtHoras(l.extrasMin):""}{l.extrasMin>0&&l.extras100Min>0?" · ":""}{l.extras100Min>0?"100%: "+fmtHoras(l.extras100Min):""}{l.extSemanal>0?" (inclui "+fmtHoras(l.extSemanal)+" acima de 44h/sem)":""}</div>}</td>
             <td className="px-4 py-3 tabular-nums text-slate-600">{l.notVal>0?<div>{fmtBRL(l.notVal)}<div className="text-[10px] text-slate-400">{fmtHoras(l.notMin)} (hora reduzida)</div></div>:"—"}</td>
             <td className="px-4 py-3 tabular-nums text-slate-600">{l.dsrReflexo>0?fmtBRL(l.dsrReflexo):"—"}</td>
             <td className="px-4 py-3 tabular-nums"><div className="flex items-center gap-1"><span className="text-slate-400 text-xs">R$</span>
@@ -6166,7 +6193,7 @@ function Financeiro() {
           <td className="px-4 py-3 font-bold text-slate-600 tabular-nums">{cltVT>0?fmtBRL(cltVT):""}</td>
           <td/><td className="px-4 py-3 font-extrabold text-brand-700 tabular-nums">{fmtBRL(cltFolha)}</td><td colSpan="2"/></tr></tfoot>}
       </table></div></Card>
-      <p className="text-xs text-slate-400 mt-3">{aba==="fixo"?"Freela Fixo: salário mensal definido pelo gerente + extras (50% dia útil, 100% folga) e adicional noturno 20%. ":"Extras: 50% em dia útil e 100% em folga trabalhada (Art. 59) · adicional noturno 20% entre 22h e 5h (Art. 73) · base da hora = salário ÷ 220. "}O valor das horas extras é editável. Gorjetas: lance o valor do mês de cada um. Reposição = salário combinado com a Diretoria − (salário + extras + adicional noturno + gorjetas), quando faltar; ela já entra no líquido (as gorjetas não, pois são repassadas à parte). Cadastre em “Colaboradores CLT & Freela Fixo”.</p>
+      <p className="text-xs text-slate-400 mt-3">{aba==="fixo"?"Freela Fixo: salário mensal definido pelo gerente + extras (60% dia útil, 100% folga) e adicional noturno 20%. ":"Extras: 60% em dia útil e 100% em folga trabalhada (Art. 59) · adicional noturno 20% entre 22h e 5h (Art. 73) · base da hora = salário ÷ 220. "}O valor das horas extras é editável. Gorjetas: lance o valor do mês de cada um. Reposição = salário combinado com a Diretoria − (salário + extras + adicional noturno + gorjetas), quando faltar; ela já entra no líquido (as gorjetas não, pois são repassadas à parte). Cadastre em “Colaboradores CLT & Freela Fixo”.</p>
       {cltVT>0 && <div className="mt-2 p-3 rounded-xl bg-brand-50 text-brand-700 text-xs flex items-center gap-2"><Icon d={I.wallet} className="w-4 h-4"/> Vale Transporte: total de {fmtBRL(cltVT)} no período · desconto legal de 6% e o VT dos dias de falta já aplicados no líquido · <b>pagamento no dia {vtDiaPagamento} de cada mês</b> (ajuste em Configurações).</div>}
     </> : aba==="confianca" ? <>
       <div className="grid sm:grid-cols-3 gap-3 mb-4">
@@ -9472,7 +9499,7 @@ async function pdfDemonstrativoFolha(l, meta){
   const par=[["Colaborador",l.nome],["CPF",l.cpf||"—"],["Cargo",l.cargo||"—"],["Admissão",l.admissao?fmtDataBR(l.admissao):"—"],["Vínculo",l.vinculo==="fixo"?"Freela Fixo (CLT)":"CLT"],["Período",fmtDataBR(meta.ini)+" a "+fmtDataBR(meta.fim)]];
   par.forEach(([k,v],i)=>{ const x=i%2?310:40; if(i%2===0&&i) y-=15; txt(k+":",x,y,{bold:true}); txt(v,x+(b.widthOfTextAtSize(k+":",9)+4),y); }); y-=24;
   // tabela diária
-  const cols=[["Data",40],["Entrada",108],["Intervalo",152],["Saída",222],["Trabalh.",262],["Noturno*",310],["Extra 50%",360],["Extra 100%",418],["Obs.",478]];
+  const cols=[["Data",40],["Entrada",108],["Intervalo",152],["Saída",222],["Trabalh.",262],["Noturno*",310],["Extra 60%",360],["Extra 100%",418],["Obs.",478]];
   const cab=()=>{ pg.drawRectangle({x:40,y:y-4,width:515,height:16,color:claro}); cols.forEach(([t,x])=>txt(t,x+2,y,{bold:true,size:8})); y-=16; };
   cab();
   const DS=["seg","ter","qua","qui","sex","sáb","dom"];
@@ -9482,7 +9509,7 @@ async function pdfDemonstrativoFolha(l, meta){
     const v=[fmtDataBR(d.data).slice(0,5)+" "+DS[wdDe(d.data)], hm(g("Entrada")), ii!=null&&fi!=null?hm(ii)+"-"+hm(fi):"", hm(g("Saída")), fmtHoras(d.real), hh(d.notLeg), hh(d.ext50), hh(d.ext100), d.feriado?"Feriado":d.folga?"Folga trab.":""];
     cols.forEach(([,x],i)=>txt(v[i],x+2,y,{size:8})); y-=13; });
   if(!(l.dias||[]).length){ txt("Sem batidas de ponto no período.",42,y,{size:8,cor:cinza}); y-=13; }
-  if(l.extSemanal>0){ txt("+ "+fmtHoras(l.extSemanal)+" de extra 50% por passar de 44h semanais.",42,y,{size:8,cor:cinza}); y-=13; }
+  if(l.extSemanal>0){ txt("+ "+fmtHoras(l.extSemanal)+" de extra 60% por passar de 44h semanais.",42,y,{size:8,cor:cinza}); y-=13; }
   txt("* Noturno em hora reduzida de 52m30s (22h às 5h, art. 73 CLT).",42,y,{size:7.5,cor:cinza}); y-=18;
   if(y<250){ nova(); }
   // faltas e atrasos
@@ -9495,14 +9522,15 @@ async function pdfDemonstrativoFolha(l, meta){
   pg.drawRectangle({x:40,y:y-4,width:515,height:16,color:claro}); txt("Valores do período",48,y,{bold:true}); y-=18;
   linhaV("Salário base",l.salario);
   if(l.extrasEditado) linhaV("Horas extras (valor ajustado manualmente)",l.extrasVal);
-  else { if(l.extrasMin) linhaV("Horas extras 50% ("+fmtHoras(l.extrasMin)+")",l.he50Val); if(l.extras100Min) linhaV("Horas extras 100% ("+fmtHoras(l.extras100Min)+")",l.he100Val); if(l.heNotVal>0.004) linhaV("Adicional noturno sobre horas extras",l.heNotVal); }
+  else { if(l.extrasMin) linhaV("Horas extras 60% ("+fmtHoras(l.extrasMin)+")",l.he50Val); if(l.extras100Min) linhaV("Horas extras 100% ("+fmtHoras(l.extras100Min)+")",l.he100Val); if(l.heNotVal>0.004) linhaV("Adicional noturno sobre horas extras",l.heNotVal); }
   if(l.notVal>0.004) linhaV("Adicional noturno 20% ("+fmtHoras(l.notMin)+")",l.notVal);
   if(l.dsrReflexo>0.004) linhaV("DSR sobre extras e adicional noturno",l.dsrReflexo);
   if(l.gorjeta) linhaV("Gorjetas",l.gorjeta);
-  if(l.reposicao) linhaV("Reposição (salário combinado)",l.reposicao);
+  if(l.reposicao) linhaV(l.modoContab?"Gratificação (complemento até o combinado)":"Reposição (salário combinado)",l.reposicao);
   if(l.descFaltas) linhaV("Faltas ("+l.faltasQtd+" dia(s))",l.descFaltas,true);
   if(l.descDSR) linhaV("DSR perdido ("+l.dsrQtd+")",l.descDSR,true);
   if(l.descAtrasos) linhaV("Atrasos",l.descAtrasos,true);
+  if(l.inss) linhaV("INSS",l.inss,true);
   if(l.vtDesconto) linhaV("Vale-transporte (6%)",l.vtDesconto,true);
   if(l.descVTFaltas) linhaV("VT de faltas do mês anterior",l.descVTFaltas,true);
   pg.drawLine({start:{x:40,y:y+8},end:{x:555,y:y+8},thickness:0.6,color:cinza});
@@ -9557,6 +9585,17 @@ const hhmm=(min)=> min? Math.floor(min/60)+":"+String(Math.round(min%60)).padSta
 // O que a contabilidade pede no apontamento, tirado do que já está no sistema:
 //  • horas extras (ponto) • faltas com/sem justificativa (escala + dossiê) • atestados SÓ acima de 2 dias seguidos • atrasos (ponto × horário da escala + dossiê)
 const TOLERANCIA_ATRASO=10;   // CLT art. 58 §1º: até 10 min no dia não conta
+// Atrasos do ponto: entrada batida × início do horário da escala (ou do cadastro), acima da tolerância e até 3h (mais = troca de turno)
+function atrasosPontoDe(c, dias, escala, escalaOv){
+  const minDe=(h)=>{ const m=/(\d{1,2}):(\d{2})/.exec(String(h||"")); return m?Number(m[1])*60+Number(m[2]):null; };
+  const out=[];
+  (dias||[]).forEach(d=>{ const e=(d.punches||[]).find(p=>p.acao==="Entrada"); if(!e||e.min==null) return;
+    const aloc=c.unidade!=null?diaEscala(escala,escalaOv,c.unidade,d.data,wdDe(d.data)).find(a=>String(a.pid)===String(c.id)&&a.tipo==="clt"):null;
+    if(aloc && aloc.turno==="folga") return;
+    const ini0=minDe(aloc&&aloc.h) ?? minDe(c.horaEntrada); if(ini0==null) return;
+    let dif=(((e.min%1440)+1440)%1440)-ini0; if(dif< -720) dif+=1440; if(dif>720) dif-=1440;
+    if(dif>TOLERANCIA_ATRASO && dif<=180) out.push({data:d.data, min:Math.round(dif), fonte:"ponto"}); });
+  return out; }
 function apontamentoContabDe(c, l, ctx){
   const {escala,escalaOv,atestados,getDossie,ini,fim}=ctx; const naM=(d)=>!!d&&d>=ini&&d<=fim;
   const dos=(getDossie&&getDossie("clt-"+c.id))||{faltas:[]}; const fs=dos.faltas||[];
@@ -9594,24 +9633,24 @@ async function planilhaApontamentos(linhas, meta){
     ws.mergeCells(2,1,2,cols.length); ws.getCell("A2").value=`${meta.empresa||""} · ${meta.unidade} · competência ${fmtCompetencia(meta.comp)} (${fmtDataBR(meta.ini)} a ${fmtDataBR(meta.fim)})`; ws.getCell("A2").font={italic:true,color:{argb:"FF64748B"}};
     const h=ws.addRow(cols.map(([t])=>t)); h.eachCell(c=>{ c.font={bold:true,color:{argb:"FFFFFFFF"}}; c.fill={type:"pattern",pattern:"solid",fgColor:{argb:verde}}; c.alignment={horizontal:"center",vertical:"middle",wrapText:true}; }); h.height=30; };
   if(meta.apont){ const wr=wb.addWorksheet("Resumo para a contabilidade");
-    cab(wr,"Apontamentos do mês",[["Colaborador",30],["CPF",16],["Cargo",20],["Horas extras",12],["HE 50% (h)",10],["HE 100% (h)",10],["Faltas sem justificativa",12],["Datas (sem justificativa)",28],["Faltas justificadas",12],["Datas e motivo (justificadas)",34],["Atestados acima de 2 dias",34],["Atrasos (qtd)",10],["Atrasos (total h:mm)",12],["Datas dos atrasos (min)",40]]);
+    cab(wr,"Apontamentos do mês",[["Colaborador",30],["CPF",16],["Cargo",20],["Horas extras",12],["HE 60% (h)",10],["HE 100% (h)",10],["Faltas sem justificativa",12],["Datas (sem justificativa)",28],["Faltas justificadas",12],["Datas e motivo (justificadas)",34],["Atestados acima de 2 dias",34],["Atrasos (qtd)",10],["Atrasos (total h:mm)",12],["Datas dos atrasos (min)",40]]);
     linhas.forEach(l=>{ const a=meta.apont[l.id]; if(!a) return;
       wr.addRow([l.nome,l.cpf,l.cargo,a.temHE?"Sim":"Não",hhmm(a.he50)||"",hhmm(a.he100)||"",a.faltasInj.length||"",a.faltasInj.map(dm).join(", "),a.faltasJust.length||"",a.faltasJust.map(f=>dm(f.data)+(f.motivo?" ("+f.motivo+")":"")).join("; "),
         a.atestadosLongos.map(g=>fmtDataBR(g.ini)+" a "+fmtDataBR(g.fim)+" ("+g.dias+" dias)"+(g.obs?" - "+g.obs:"")).join("; "),a.atrasos.length||"",hhmm(a.atrasosMin)||"",a.atrasos.map(x=>dm(x.data)+" "+x.min+"min").join(", ")]).alignment={vertical:"top",wrapText:true}; });
     wr.addRow([]); wr.addRow(["Horas no formato h:mm. Faltas sem justificativa = dias da escala sem ponto e sem atestado, ou lançadas com desconto. Faltas justificadas = lançadas sem desconto (abonadas). Atestados de até 2 dias não são enviados. Atrasos = entrada depois do horário da escala, acima de "+TOLERANCIA_ATRASO+" min no dia (art. 58 §1º CLT), mais os lançados no dossiê."]).getCell(1).font={italic:true,size:9,color:{argb:"FF64748B"}}; }
   const ws=wb.addWorksheet("Apontamentos");
-  cab(ws,"Apontamentos da folha",[["Colaborador",30],["CPF",16],["Cargo",20],["Vínculo",12],["Admissão",12],["Salário base",14],["Dias trabalhados",11],["Faltas",8],["Datas das faltas",26],["DSR perdidos",9],["Atrasos (h)",10],["HE 50% (h)",10],["HE 100% (h)",10],["Adic. noturno (h)",11],["HE noturnas (h)",11],["Gorjetas",12],["VT do mês",12],["Desc. VT faltas mês ant.",13],["Observações",30]]);
+  cab(ws,"Apontamentos da folha",[["Colaborador",30],["CPF",16],["Cargo",20],["Vínculo",12],["Admissão",12],["Salário base",14],["Dias trabalhados",11],["Faltas",8],["Datas das faltas",26],["DSR perdidos",9],["Atrasos (h)",10],["HE 60% (h)",10],["HE 100% (h)",10],["Adic. noturno (h)",11],["HE noturnas (h)",11],["Gorjetas",12],["VT do mês",12],["Desc. VT faltas mês ant.",13],["Observações",30]]);
   linhas.forEach(l=>{ const obs=[l.extSemanal>0?`inclui ${hhmm(l.extSemanal)} acima de 44h/sem`:"", l.extrasEditado?"valor de extras ajustado manualmente":"", l.reposicao>0?`reposição salário combinado ${fmtBRL(l.reposicao)}`:""].filter(Boolean).join("; ");
     const r=ws.addRow([l.nome,l.cpf,l.cargo,l.vinculo==="fixo"?"Freela Fixo":"CLT",l.admissao?fmtDataBR(l.admissao):"",l.salario,(l.dias||[]).length,l.faltasQtd,(l.faltaDatas||[]).map(d=>fmtDataBR(d).slice(0,5)).join(", "),l.dsrQtd,
       l.atrasosHoras?hhmm(Math.round(l.atrasosHoras*60)):"",hhmm(l.extrasMin),hhmm(l.extras100Min),hhmm(l.notMin),hhmm((l.extNot50Min||0)+(l.extNot100Min||0)),l.gorjeta||0,l.vt||0,l.descVTFaltas||0,obs]);
     [6,16,17,18].forEach(i=>r.getCell(i).numFmt='"R$" #,##0.00'); });
   ws.addRow([]); ws.addRow(["Horas no formato h:mm. Adicional noturno em hora reduzida (52m30s). HE 100% = folga da escala ou feriado. Faltas = dias escalados sem batida de ponto e sem atestado."]).getCell(1).font={italic:true,size:9,color:{argb:"FF64748B"}};
   const wv=wb.addWorksheet("Valores (conferência)");
-  cab(wv,"Valores calculados pelo sistema (para conferência)",[["Colaborador",30],["Salário base",14],["HE 50%",12],["HE 100%",12],["Adic. noturno",12],["Adic. not. s/ HE",12],["DSR s/ HE e AN",13],["Gorjetas",12],["Reposição",12],["Desc. faltas",12],["Desc. DSR",12],["Desc. atrasos",12],["VT 6%",11],["Desc. VT faltas",12],["Líquido estimado",15]]);
+  cab(wv,"Valores calculados pelo sistema (para conferência)",[["Colaborador",30],["Salário base",14],["HE 60%",12],["HE 100%",12],["Adic. noturno",12],["Adic. not. s/ HE",12],["DSR s/ HE e AN",13],["Gorjetas",12],["Reposição",12],["Desc. faltas",12],["Desc. DSR",12],["Desc. atrasos",12],["VT 6%",11],["Desc. VT faltas",12],["Líquido estimado",15]]);
   linhas.forEach(l=>{ const r=wv.addRow([l.nome,l.salario,l.extrasEditado?l.extrasVal:l.he50Val,l.extrasEditado?0:l.he100Val,l.notVal,l.extrasEditado?0:l.heNotVal,l.dsrReflexo,l.gorjeta||0,l.reposicao||0,-l.descFaltas,-l.descDSR,-(l.descAtrasos||0),-l.vtDesconto,-(l.descVTFaltas||0),l.liquido]);
     for(let i=2;i<=15;i++) r.getCell(i).numFmt='"R$" #,##0.00'; r.getCell(15).font={bold:true}; });
   const wd=wb.addWorksheet("Diário");
-  cab(wd,"Batidas e apuração por dia",[["Colaborador",28],["Data",12],["Entrada",9],["Intervalo",14],["Saída",9],["Trabalhado",11],["Noturno (h)",11],["Extra 50%",10],["Extra 100%",10],["Ocorrência",14]]);
+  cab(wd,"Batidas e apuração por dia",[["Colaborador",28],["Data",12],["Entrada",9],["Intervalo",14],["Saída",9],["Trabalhado",11],["Noturno (h)",11],["Extra 60%",10],["Extra 100%",10],["Ocorrência",14]]);
   const hm=(m)=> m==null?"":String(Math.floor(((m%1440)+1440)%1440/60)).padStart(2,"0")+":"+String(((m%1440)+1440)%1440%60).padStart(2,"0");
   linhas.forEach(l=>{ (l.dias||[]).forEach(d=>{ const g=a=>{ const p=(d.punches||[]).find(x=>x.acao===a); return p?p.min:null; }; const ii=g("Início intervalo"), fi=g("Fim intervalo");
       wd.addRow([l.nome,fmtDataBR(d.data),hm(g("Entrada")),ii!=null&&fi!=null?hm(ii)+" - "+hm(fi):"",hm(g("Saída")),hhmm(d.real),hhmm(d.notLeg),hhmm(d.ext50),hhmm(d.ext100),d.feriado?"Feriado":d.folga?"Folga trabalhada":""]); });
@@ -9657,7 +9696,7 @@ function ApontamentosContab({souContab}){
       setApontContab(prev=>[rec,...(prev||[])]);
       toast("Apontamentos enviados para a contabilidade");
       if(contabCfg && contabCfg.email){ const det=linhas.filter(l=>temAlgo(apont[l.id])).map(l=>{ const a=apont[l.id]; const p=[];
-          if(a.temHE) p.push("horas extras "+[a.he50?"50% "+hhmm(a.he50):"",a.he100?"100% "+hhmm(a.he100):""].filter(Boolean).join(" / "));
+          if(a.temHE) p.push("horas extras "+[a.he50?"60% "+hhmm(a.he50):"",a.he100?"100% "+hhmm(a.he100):""].filter(Boolean).join(" / "));
           if(a.faltasInj.length) p.push(a.faltasInj.length+" falta(s) sem justificativa ("+a.faltasInj.map(dm).join(", ")+")");
           if(a.faltasJust.length) p.push(a.faltasJust.length+" falta(s) justificada(s) ("+a.faltasJust.map(f=>dm(f.data)+(f.motivo?" - "+f.motivo:"")).join(", ")+")");
           if(a.atestadosLongos.length) p.push("atestado "+a.atestadosLongos.map(g=>dm(g.ini)+" a "+dm(g.fim)+" ("+g.dias+" dias)").join(", "));
@@ -9695,7 +9734,7 @@ function ApontamentosContab({souContab}){
           return <tr key={l.id} aria-label={"Apontamento "+l.nome} className={cx("align-top", !marcado(l)&&"opacity-50")}>
             <td className="px-3 py-2"><input type="checkbox" className="w-4 h-4 mt-1 accent-green-700" checked={marcado(l)} onChange={()=>togMarca(l)} aria-label={"Enviar "+l.nome}/></td>
             <td className="px-3 py-2"><div className="font-semibold text-slate-800">{l.nome}</div><div className="text-[11px] text-slate-400">{l.cargo}</div></td>
-            <td className="px-3 py-2 whitespace-nowrap">{v(a.temHE && <><Badge tone="brand">Sim</Badge><div className="text-[11px] text-slate-500 mt-0.5">{[a.he50?"50%: "+hhmm(a.he50):"",a.he100?"100%: "+hhmm(a.he100):""].filter(Boolean).join(" · ")}</div></>)}</td>
+            <td className="px-3 py-2 whitespace-nowrap">{v(a.temHE && <><Badge tone="brand">Sim</Badge><div className="text-[11px] text-slate-500 mt-0.5">{[a.he50?"60%: "+hhmm(a.he50):"",a.he100?"100%: "+hhmm(a.he100):""].filter(Boolean).join(" · ")}</div></>)}</td>
             <td className="px-3 py-2">{v(a.faltasInj.length>0 && <><b className="text-rose-700">{a.faltasInj.length}</b><div className="text-[11px] text-slate-500">{a.faltasInj.map(dm).join(", ")}</div></>)}</td>
             <td className="px-3 py-2">{v(a.faltasJust.length>0 && <><b className="text-sky-700">{a.faltasJust.length}</b><div className="text-[11px] text-slate-500">{a.faltasJust.map(f=>dm(f.data)+(f.motivo?" ("+f.motivo+")":"")).join(", ")}</div></>)}</td>
             <td className="px-3 py-2">{v(a.atestadosLongos.length>0 && <div className="text-[11px] text-slate-600">{a.atestadosLongos.map(g=><div key={g.ini}>{dm(g.ini)} a {dm(g.fim)} · <b>{g.dias} dias</b>{g.obs?" · "+g.obs:""}</div>)}</div>)}{a.atestadosCurtos>0 && <div className="text-[10px] text-slate-400">{a.atestadosCurtos} dia(s) de atestado curto (não vai)</div>}</td>
@@ -9709,7 +9748,7 @@ function ApontamentosContab({souContab}){
       {envios.map(r=><div key={r.id} className="p-3 flex flex-wrap items-center gap-3">
         <div className="w-10 h-10 rounded-xl grad-brand text-white grid place-items-center shrink-0"><Icon d={I.receipt} className="w-5 h-5"/></div>
         <div className="flex-1 min-w-[200px]"><div className="text-sm font-semibold text-slate-800">{fmtCompetencia(r.comp)} · {r.uniNome}</div>
-          <div className="text-xs text-slate-400">{r.qtd} colaborador(es) · {r.resumo?`${r.resumo.faltas} falta(s) sem justif.${r.resumo.faltasJust!=null?" · "+r.resumo.faltasJust+" justificada(s)":""}${r.resumo.atestados!=null?" · "+r.resumo.atestados+" atestado(s) > 2 dias":""}${r.resumo.atrasos!=null?" · "+r.resumo.atrasos+" atraso(s)":""} · HE 50% ${hhmm(r.resumo.he50)||"0:00"} · HE 100% ${hhmm(r.resumo.he100)||"0:00"}`:""} · enviado em {new Date(r.em).toLocaleString("pt-BR")}</div></div>
+          <div className="text-xs text-slate-400">{r.qtd} colaborador(es) · {r.resumo?`${r.resumo.faltas} falta(s) sem justif.${r.resumo.faltasJust!=null?" · "+r.resumo.faltasJust+" justificada(s)":""}${r.resumo.atestados!=null?" · "+r.resumo.atestados+" atestado(s) > 2 dias":""}${r.resumo.atrasos!=null?" · "+r.resumo.atrasos+" atraso(s)":""} · HE 60% ${hhmm(r.resumo.he50)||"0:00"} · HE 100% ${hhmm(r.resumo.he100)||"0:00"}`:""} · enviado em {new Date(r.em).toLocaleString("pt-BR")}</div></div>
         <Badge tone={r.status==="recebido"?"green":"blue"}>{r.status==="recebido"?"Recebido pela contabilidade":"Enviado"}</Badge>
         <Btn size="sm" variant="soft" icon={I.download} onClick={()=>baixar(r.xlsxId)}>Planilha</Btn>
         <Btn size="sm" variant="ghost" icon={I.download} onClick={()=>baixar(r.zipId)}>PDFs</Btn>
