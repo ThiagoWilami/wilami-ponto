@@ -4503,7 +4503,8 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
   const [vtAberto,setVtAberto]=useState(null);   // {k, data, valor, obs}
   const abrirBaixa=(l)=>{ const pr=prefBaixa(l.tipo); const n=Math.min(4,Math.max(1,Number(pr.n)||1)); const forma=pr.forma||(l.tipo==="vt"?"Dinheiro":"Pix");
     const vals=dividirParcelas(l.saldo,n); const gap=Number(pr.gap)||15;
-    setBaixa({k:l.k, l, data:hoje, valor:l.saldo, obs:"", forma, n, parcelas:vals.map((v,i)=>({valor:v, data:ymd(addDias(new Date(hoje+"T12:00:00"),i*gap))}))}); };
+    const taxaUnB=r2(vtTaxaRecarga==null?5.3:vtTaxaRecarga); const taxaJa=(l.pagos||[]).some(p=>Number(p.taxaRecarga)>0);
+    setBaixa({k:l.k, l, data:hoje, valor:l.saldo, obs:"", forma, n, taxa:(l.tipo==="vt"&&taxaUnB>0&&!taxaJa)?taxaUnB:0, comTaxa:l.tipo==="vt"&&taxaUnB>0&&!taxaJa, parcelas:vals.map((v,i)=>({valor:v, data:ymd(addDias(new Date(hoje+"T12:00:00"),i*gap))}))}); };
   const setNParc=(l,n)=>setBaixa(b=>{ const vals=dividirParcelas(l.saldo,n); const d0=(b.parcelas&&b.parcelas[0]&&b.parcelas[0].data)||b.data||hoje;
     return {...b, n, parcelas:vals.map((v,i)=>({valor:v, data:(b.parcelas&&b.parcelas[i]&&i>0&&b.parcelas[i].data)||ymd(addDias(new Date(d0+"T12:00:00"),i*15))}))}; });
   const confirmarBaixa=(l)=>{ const forma=baixa.forma||"Pix"; const n=baixa.n||1;
@@ -4511,15 +4512,16 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
     if(!lista.length || lista.some(p=>!(p.valor>0))){ toast("Informe o valor pago"+(n>1?" em cada parcela":"")); return; }
     if(lista.some(p=>!p.data)){ toast("Informe a data"+(n>1?" de cada parcela":" do pagamento")); return; }
     const tot=r2(lista.reduce((s2,p)=>s2+p.valor,0));
-    lista.forEach(p=>{ const rot=(l.tipo==="vt"?"Vale-transporte":"Pagamento")+" "+fmtCompetencia(ymRef)+(p.parc?" · parcela "+p.parc+"/"+lista.length:"")+" · "+forma;
+    const taxaB=(l.tipo==="vt" && baixa.comTaxa) ? r2(Number(String(baixa.taxa).replace(",","."))||0) : 0;   // taxa da recarga (Caju): fica separada do VT do colaborador
+    lista.forEach((p,ip)=>{ const rot=(l.tipo==="vt"?"Vale-transporte":"Pagamento")+" "+fmtCompetencia(ymRef)+(p.parc?" · parcela "+p.parc+"/"+lista.length:"")+" · "+forma;
       const pg={ data:p.data, ref:ymRef+"-01", comp:ymRef, valor:p.valor, forma, obs:baixa.obs?(baixa.obs+(p.parc?" · parcela "+p.parc+"/"+lista.length:"")):rot, origem:"contas", ...(p.parc?{parcelaBaixa:p.parc, parcelasBaixa:lista.length}:{}) };
       if(l.tipo==="manual") salvar(c=>({...c,manuais:c.manuais.map(m=>m.id===l.id?{...m,baixas:[...(m.baixas||[]),{...pg,id:Math.random().toString(36).slice(2)}]}:m)}));
       else if(l.tipo==="pj") addPagamentoPJ(l.pid,l.parcelaN>1?{...pg,parcela:l.parcela,obs:baixa.obs||("Parcela "+l.parcela+"/"+l.parcelaN+" · "+fmtCompetencia(ymRef)+" · "+forma)}:pg);
       else if(l.tipo==="free") addPagamentoFreela(l.pid,pg);
-      else addPagamentoCLT(l.pid,{...pg, tipo:l.tipo==="vt"?"vt":"salario"}); });
+      else addPagamentoCLT(l.pid,{...pg, tipo:l.tipo==="vt"?"vt":"salario", ...(taxaB>0&&ip===0?{taxaRecarga:taxaB}:{})}); });
     salvarPrefBaixa(l.tipo,{n, forma, gap:n>1&&lista[1]?Math.max(1,_diaNum(lista[1].data)-_diaNum(lista[0].data)):15});
     const falta=r2(l.saldo-tot);
-    toast("Baixa registrada: "+l.nome+" · "+fmtBRL(tot)+(lista.length>1?" em "+lista.length+"x ("+lista.map(p=>fmtBRL(p.valor)+" em "+fmtDataBR(p.data)).join(" + ")+")":" em "+fmtDataBR(lista[0].data))+" · "+forma+(falta>0.009?" · falta "+fmtBRL(falta):" · quitado")); setBaixa(null); };
+    toast("Baixa registrada: "+l.nome+" · "+fmtBRL(tot)+(lista.length>1?" em "+lista.length+"x ("+lista.map(p=>fmtBRL(p.valor)+" em "+fmtDataBR(p.data)).join(" + ")+")":" em "+fmtDataBR(lista[0].data))+" · "+forma+(taxaB>0?" · + taxa Caju "+fmtBRL(taxaB)+" = "+fmtBRL(r2(tot+taxaB))+" na recarga":"")+(falta>0.009?" · falta "+fmtBRL(falta):" · quitado")); setBaixa(null); };
   const desfazer=(l)=>{ const p=l.ultimo; if(!p) return; if(!confirm("Desfazer o pagamento de "+fmtBRL(Number(p.valor)||0)+" ("+fmtDataBR(p.data)+") de "+l.nome+"?")) return;
     if(l.tipo==="manual") salvar(c=>({...c,manuais:c.manuais.map(m=>m.id===l.id?{...m,baixas:(m.baixas||[]).filter(b=>b.id!==p.id)}:m)}));
     else if(l.tipo==="pj") removePagamentoPJ(l.pid,p.id);
@@ -4766,6 +4768,12 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
         <Field label="Forma"><Select value={baixa.forma||"Pix"} onChange={e=>setBaixa({...baixa,forma:e.target.value})} aria-label="Forma de pagamento">{FORMAS_PAG.map(f=><option key={f}>{f}</option>)}</Select></Field>
         {(()=>{ const tot=(baixa.n||1)>1?r2((baixa.parcelas||[]).reduce((s2,p)=>s2+(Number(p.valor)||0),0)):r2(baixa.valor); const f=r2(l.saldo-tot);
           return <span className="text-xs pb-2">{(baixa.n||1)>1 && <span className="text-slate-600">total <b>{fmtBRL(tot)}</b> · </span>}{f>0.009?<span className="text-amber-700">vai faltar <b>{fmtBRL(f)}</b></span>:f< -0.009?<span className="text-violet-700">pago a mais <b>{fmtBRL(-f)}</b></span>:<span className="text-emerald-700">quita o valor</span>}</span>; })()}
+        {l.tipo==="vt" && r2(vtTaxaRecarga==null?5.3:vtTaxaRecarga)>0 && <div className="w-full flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-sky-50 border border-sky-100 text-sm" aria-label="Taxa da recarga">
+          <label className="flex items-center gap-2 font-semibold text-sky-900"><input type="checkbox" checked={!!baixa.comTaxa} onChange={e=>setBaixa({...baixa,comTaxa:e.target.checked,taxa:baixa.taxa||r2(vtTaxaRecarga==null?5.3:vtTaxaRecarga)})} aria-label="Incluir taxa da recarga Caju"/>Taxa da recarga (Caju)</label>
+          {baixa.comTaxa && <><span className="text-sky-800">R$</span><input type="number" step="0.01" min="0" value={baixa.taxa} onChange={e=>setBaixa({...baixa,taxa:e.target.value})} className="w-20 px-2 py-1 rounded-lg border border-sky-200 text-sm" aria-label="Valor da taxa"/>
+            <span className="text-sky-900">Total da recarga: <b aria-label="Total da recarga na baixa">{fmtBRL(r2(((baixa.n||1)>1?(baixa.parcelas||[]).reduce((s2,p)=>s2+(Number(p.valor)||0),0):Number(baixa.valor)||0)+(Number(String(baixa.taxa).replace(",","."))||0)))}</b> <span className="text-xs text-sky-700">(VT {fmtBRL(r2((baixa.n||1)>1?(baixa.parcelas||[]).reduce((s2,p)=>s2+(Number(p.valor)||0),0):Number(baixa.valor)||0))} + taxa · a taxa não conta como VT pago ao colaborador)</span></span></>}
+          {!baixa.comTaxa && (l.pagos||[]).some(p=>Number(p.taxaRecarga)>0) && <span className="text-xs text-sky-700">taxa deste mês já lançada</span>}
+        </div>}
         <div className="flex-1 min-w-[160px]"><Field label="Observação"><Input value={baixa.obs} onChange={e=>setBaixa({...baixa,obs:e.target.value})} placeholder="Ex.: Pix, transferência"/></Field></div>
         <Btn icon={I.check} onClick={()=>confirmarBaixa(l)}>Confirmar baixa</Btn><Btn variant="ghost" onClick={()=>setBaixa(null)}>Cancelar</Btn>
       </div>
@@ -4889,7 +4897,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
             <td className={cx(td,x.faltasValor?"text-rose-600":"text-slate-300")}>{x.faltasValor?"−"+fmtBRL(x.faltasValor)+" ("+x.faltasQtd+")":"—"}</td>
             <td className={cx(td,l.cred?"text-violet-700":"text-slate-300")}>{l.cred?"−"+fmtBRL(l.cred):"—"}{l.credAnulado&&<div className="text-[10px] text-amber-700">antigo {fmtBRL(l.credGrav)} {l.cred>0?"reduzido":"anulado"}</div>}</td>
             <td className={cx(td,"font-bold text-slate-900")} aria-label={"VT do mês "+l.nome}>{fmtBRL(l.previsto)}</td>
-            <td className={cx(td,"text-slate-500")}>{taxaDe(l)?"+"+fmtBRL(taxaDe(l)):"—"}</td>
+            <td className={cx(td,"text-slate-500")}>{taxaDe(l)?"+"+fmtBRL(taxaDe(l)):"—"}{(l.pagos||[]).some(p=>Number(p.taxaRecarga)>0) && <div className="text-[10px] text-emerald-600">taxa paga</div>}</td>
             <td className={cx(td,"font-bold text-brand-700")} aria-label={"Total recarga "+l.nome}>{fmtBRL(comTaxa(l))}</td>
             <td className={cx(td,"text-emerald-600")}>{l.pago?fmtBRL(l.pago):"—"}</td>
             <td className="px-3 py-2 text-xs" aria-label={"Situação VT "+l.nome}><Badge tone={l.aMais>0?"violet":l.saldo>0.009?(l.pago>0?"amber":"blue"):"green"}>{sitTxt(l)}</Badge></td>
@@ -4903,7 +4911,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
               <ul className="mt-0.5 space-y-0.5">{semanasVT(l).map(w=><li key={w.seg} className={cx("pl-2 border-l-2",w.folga.length?"border-orange-400":"border-emerald-400")}>{semTxt(w)}</li>)}</ul></div>}
             {!x.manualVt && x.vtDia>0 && <div className={cx("mt-2",x.faltasQtd>0?"text-rose-700 font-semibold":"text-slate-500")} aria-label={"Faltas mês anterior VT "+l.nome}>{faltasAntTxt(l)}</div>}
             {x.datas.length>0 && <div className="mt-2"><b>Dias contados ({x.datas.length}):</b> {x.datas.map(ds=>dd(ds)+" "+WD[wdDe(ds)]).join(" · ")}</div>}
-            {(l.pagos||[]).length>0 && <div className="mt-1"><b>Pagamentos:</b> {l.pagos.map(p=>fmtBRL(Number(p.valor)||0)+" em "+fmtDataBR(p.data)+(p.forma?" ("+p.forma+")":"")).join(" · ")}</div>}
+            {(l.pagos||[]).length>0 && <div className="mt-1"><b>Pagamentos:</b> {l.pagos.map(p=>fmtBRL(Number(p.valor)||0)+" em "+fmtDataBR(p.data)+(p.forma?" ("+p.forma+")":"")+(Number(p.taxaRecarga)>0?" + taxa Caju "+fmtBRL(Number(p.taxaRecarga)):"")).join(" · ")}</div>}
             <div className="mt-1"><b>Pix:</b> {x.pix||"sem Pix no cadastro"}{x.banco?" · "+x.banco:""}</div>
           </td></tr>,
           null ]; })}
