@@ -450,7 +450,27 @@ function calcTrabalho(punches){ // punches: [{acao,min}]
 }
 // Jornada do dia em SEGUNDOS a partir das batidas (qualquer ordem): trabalhado e pausado de verdade, somando
 // todos os períodos; se o dia ainda está aberto e nowS é informado, conta até agora.
+// Batidas de um dia, na ordem, sem erros de sequência:
+//  • a mesma ação repetida em até 5 min (toque duplo / tela que demorou a atualizar) conta uma vez só;
+//  • dia JÁ ENCERRADO cuja última batida é "Entrada"/"Retorno do almoço" com a pessoa já trabalhando (sequência impossível)
+//    e 30 min ou mais depois da batida anterior → era a SAÍDA (marcada no botão errado). Fica marcada como "saída inferida".
+function normalizarBatidas(regs, diaPassado){
+  const segOf=(r)=>{ const h=String(r.hora||""); if(/^\d{1,2}:\d{2}/.test(h)){ const [a,b,c]=h.split(":").map(Number); return a*3600+b*60+(c||0); } return r.min!=null?Number(r.min)*60:null; };
+  const lst=(regs||[]).filter(r=>r && (r.min!=null||r.hora));
+  const ent=lst.filter(r=>r.acao==="Entrada").map(segOf).filter(x=>x!=null).sort((a,b)=>a-b)[0];
+  const nz=(x)=> ent!=null && x<ent-6*3600 ? x+86400 : x;
+  const ord=lst.map(r=>({r,s:nz(segOf(r)||0)})).sort((a,b)=>a.s-b.s);
+  const out=[]; let estado=null;
+  ord.forEach((o,i)=>{ const ult=out[out.length-1];
+    if(ult && ult.r.acao===o.r.acao && o.s-ult.s<=300) return;   // duplicada
+    let r=o.r; const trabalhando=estado==="trab"; const ehUltima=i===ord.length-1;
+    if(diaPassado && ehUltima && trabalhando && (r.acao==="Entrada"||r.acao==="Fim intervalo") && ult && o.s-ult.s>=1800) r={...r, acao:"Saída", acaoOrig:r.acao, inferida:true};
+    if(r.acao==="Entrada"||r.acao==="Fim intervalo") estado="trab"; else if(r.acao==="Início intervalo") estado="pausa"; else if(r.acao==="Saída") estado="fim";
+    out.push({r,s:o.s}); });
+  return out.map(o=>o.r); }
+const diaJaPassou=(ds)=> /^\d{4}-\d{2}-\d{2}$/.test(String(ds||"")) && ds<hojeStr();
 function jornadaDoDia(regs, nowS){
+  if(nowS==null && (regs||[]).length && diaJaPassou((regs[0].data||regs[0].dia))) regs=normalizarBatidas(regs,true);
   const seg=(r)=>{ const h=String(r.hora||""); if(/^\d{1,2}:\d{2}/.test(h)){ const [a,b,c]=h.split(":").map(Number); return a*3600+b*60+(c||0); } return (Number(r.min)||0)*60; };
   const ent=(regs||[]).filter(r=>r.acao==="Entrada").map(seg).sort((a,b)=>a-b)[0];
   const nz=(x)=> ent!=null && x<ent-6*3600 ? x+86400 : x;
@@ -462,7 +482,8 @@ function jornadaDoDia(regs, nowS){
     else if(p.acao==="Saída"){ estado="fim"; desde=null; } });
   let agoraEtapa=0; if((estado==="trab"||estado==="pausa") && nowS!=null && desde!=null){ const n=nz(nowS)<desde?nz(nowS)+86400:nz(nowS); agoraEtapa=Math.max(0,n-desde); if(estado==="trab") trab+=agoraEtapa; else pausa+=agoraEtapa; }
   const sai=ord.filter(p=>p.acao==="Saída").pop();
-  return { trab, pausa, pausas, estado, etapa:agoraEtapa, ent: ent!=null?ent:null, sai: sai?sai.s:null, aberto: estado==="trab"||estado==="pausa", qtd:ord.length }; }
+  const inferida=(regs||[]).some(r=>r.inferida);
+  return { trab, pausa, pausas, estado, etapa:agoraEtapa, ent: ent!=null?ent:null, sai: sai?sai.s:null, aberto: estado==="trab"||estado==="pausa", qtd:ord.length, inferida }; }
 // Turno que passa da meia-noite: entrou ontem e ainda não bateu a saída → as batidas de agora (até 18h depois da
 // entrada) continuam no turno de ONTEM (mesma data), e a apuração soma a madrugada (saída < entrada = dia seguinte).
 const VIRADA_MAX_H=18;
@@ -541,7 +562,7 @@ function apurarHoras(registros, folgaDe){ // agrupa por nome+dia e calcula
   const grupos={};
   registros.forEach(r=>{ if(r.min==null) return; const dkey=r.data||r.dia||"hoje"; const k=r.nome+"|"+dkey;
     (grupos[k]=grupos[k]||{nome:r.nome,tipo:r.tipo,dia:dkey,unidade:r.unidade,punches:[]}).punches.push({acao:r.acao,min:r.min}); });
-  return Object.values(grupos).map(g=>{ const t=calcTrabalho(g.punches);
+  return Object.values(grupos).map(g0=>{ const g=diaJaPassou(g0.dia)?{...g0,punches:normalizarBatidas(g0.punches,true)}:g0; const t=calcTrabalho(g.punches);
     const folga = folgaDe ? !!folgaDe(g) : false;
     if(t==null) return {...g,trabalhado:null,extras:0,extras100:0,atraso:0,folga,completo:false};
     return {...g,trabalhado:t,folga,...extrasDe(t,g.tipo,folga),completo:true}; });
@@ -2783,7 +2804,7 @@ const STATUS = {
 function HistoricoPontoDia({ambiente, casa}){
   const { clts, freelas, unidades, registros, pontoHist, escala, escalaOv, getDossie, cltExtraAjuste, gorjetasCLT, atestados, feriadosExtras, valorFreela } = useStore();
   const ontem=ymd(addDias(new Date(),-1)); const hoje=hojeStr();
-  const [per,setPer]=useState({ini:ontem,fim:ontem}); const [busca,setBusca]=useState(""); const [so,setSo]=useState(""); const [ver,setVer]=useState("dias");
+  const [per,setPer]=useState({ini:ontem,fim:ontem}); const [busca,setBusca]=useState(""); const [so,setSo]=useState(""); const [ver,setVer]=useState("dias"); const [abertoK,setAbertoK]=useState(null);
   const ini=per.ini, fim=per.fim<per.ini?per.ini:per.fim;
   useRegistrosPeriodo(ini,fim);
   const ehFree=ambiente==="free"; const nd=(d)=>!!d&&d>=ini&&d<=fim;
@@ -2813,11 +2834,11 @@ function HistoricoPontoDia({ambiente, casa}){
           if(rr.length){ if(!diasF){ try{ diasF=calcFolhaLinha(c,ctx).dias||[]; }catch(e){ diasF=[]; } } d=diasF.find(x=>x.data===data)||null; }
           const ext50=d?(d.ext50||0):0, ext100=d?(d.ext100||0):0, not=d?(d.notLeg||0):0;
           const ini0=(()=>{ const m=/(\d{1,2}):(\d{2})/.exec(String((aloc&&aloc.h)||c.horaEntrada||"")); return m?Number(m[1])*60+Number(m[2]):null; })();
-          let atraso=0; if(j.ent!=null&&ini0!=null&&escalado){ let dif=Math.round(j.ent/60)%1440-ini0; if(dif< -720) dif+=1440; if(dif>10 && dif<=180) atraso=dif; }   // mais de 3h depois = troca de turno, não atraso
+          let atraso=0; if(escalado && rr.length){ const pn=normalizarBatidas(rr,diaJaPassou(data)).map(r=>({acao:r.acao,min:r.min!=null?Number(r.min):null})); const a=atrasosPontoDe(c,[{data,punches:pn}],escala,escalaOv)[0]; if(a) atraso=a.min; }   // entrada atrasada + saída antecipada (acima de 10 min no dia)
           const atestSo=ehAtest&&!rr.length&&!ehFolga;   // atestado num dia sem ponto: abonado, não é falta
-          const sit=!rr.length?(ehFolga?"Folga":atestSo?"Atestado (abonado)":"Falta (escalado sem ponto)"):j.estado==="fim"?(aloc&&aloc.turno==="folga"?"Completo · folga trabalhada":d&&d.feriado?"Completo · feriado":"Completo"):"Incompleto (sem saída)";
+          const sit=!rr.length?(ehFolga?"Folga":atestSo?"Atestado (abonado)":"Falta (escalado sem ponto)"):j.estado==="fim"?(j.inferida?"Completo · saída inferida":aloc&&aloc.turno==="folga"?"Completo · folga trabalhada":d&&d.feriado?"Completo · feriado":"Completo"):"Incompleto (sem saída)";
           out.push({k:"c"+c.id+data, pk:"c"+c.id, data, nome:c.nome, cargo:c.cargo||"", casa:casaP, previsto:!aloc?"fora da escala":aloc.turno==="folga"?"folga":(aloc.h||aloc.turno), ent:j.ent, pausa:j.pausas&&j.pausas[0], sai:j.sai, trab:Math.round(j.trab/60), pausaMin:Math.round(j.pausa/60),
-            ext50, ext100, not, atraso, sit, folga:ehFolga, atestado:atestSo, falta:!rr.length&&!ehFolga&&!atestSo, semPonto:!rr.length, completo:j.estado==="fim", ajuste:rr.some(r=>r.ajuste||r.lancadoGestor) }); }); });
+            ext50, ext100, not, atraso, sit, folga:ehFolga, atestado:atestSo, falta:!rr.length&&!ehFolga&&!atestSo, semPonto:!rr.length, completo:j.estado==="fim", inferida:!!j.inferida, regs:rr, ajuste:rr.some(r=>r.ajuste||r.lancadoGestor) }); }); });
     } else {
       (freelas||[]).forEach(f=>{ datas.forEach(data=>{ const rr=regsDe(f,data); if(!rr.length) return; const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(f.unidade,unidades); if(casaNome && casaP!==casaNome) return;
         const j=jornadaDoDia(rr,null);
@@ -2883,24 +2904,31 @@ function HistoricoPontoDia({ambiente, casa}){
     : <table className="w-full text-sm min-w-[980px]">
       <thead className="sticky top-0 z-10"><tr className="text-left text-slate-400 border-b border-slate-100 bg-white">{["Data","Colaborador","Casa","Previsto","Entrada","Intervalo","Saída","Trabalhado",...(ehFree?["Valor"]:["Hora extra","Adic. noturno","Atraso"]),"Situação"].map(h=><th key={h} className={thc}>{h}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-50">
-        {vis.map(x=><tr key={x.k} className={cx(x.folga?"bg-orange-50 hover:bg-orange-100/70":x.falta?"pisca-falta":x.atestado?"pisca-atestado":"hover:bg-slate-50/70")} aria-label={"Ponto dia "+x.nome} data-marca={x.falta?"falta":x.atestado?"atestado":x.folga?"folga":""}>
+        {vis.map(x=>[<tr key={x.k} onClick={()=>x.regs&&x.regs.length&&setAbertoK(k=>k===x.k?null:x.k)} title={x.regs&&x.regs.length?"Clique para ver as batidas originais":""} className={cx(x.regs&&x.regs.length&&"cursor-pointer",x.folga?"bg-orange-50 hover:bg-orange-100/70":x.falta?"pisca-falta":x.atestado?"pisca-atestado":"hover:bg-slate-50/70")} aria-label={"Ponto dia "+x.nome} data-marca={x.falta?"falta":x.atestado?"atestado":x.folga?"folga":""}>
           <td className={cx("px-3 py-2 whitespace-nowrap tabular-nums text-slate-600", x.folga&&"border-l-4 border-orange-400", x.falta&&"border-l-4 border-rose-500", x.atestado&&"border-l-4 border-sky-500")}>{x.folga && <span className="block text-[11px] font-extrabold uppercase text-orange-600">Folga</span>}{x.falta && <span className="block text-[11px] font-extrabold uppercase text-rose-600">Falta</span>}{x.atestado && <span className="block text-[11px] font-extrabold uppercase text-sky-700">Atestado</span>}{dm(x.data)} <span className="text-[10px] text-slate-400">{WD[wdDe(x.data)]}</span></td>
           <td className="px-3 py-2 min-w-[160px]"><div className="font-semibold text-slate-800 leading-tight">{x.nome}</div><div className="text-[11px] text-slate-400">{x.cargo}</div></td>
           <td className="px-3 py-2 text-slate-600">{x.casa}</td>
           <td className="px-3 py-2 text-slate-500 text-xs whitespace-nowrap">{x.previsto||"—"}</td>
           <td className="px-3 py-2 tabular-nums">{hm(x.ent)}</td>
           <td className="px-3 py-2 tabular-nums text-slate-500 text-xs">{x.pausa?hm(x.pausa.ini)+" – "+(x.pausa.fim!=null?hm(x.pausa.fim):"…"):"—"}{x.pausaMin?<div className="text-[10px] text-slate-400">{fmtHoras(x.pausaMin)}</div>:null}</td>
-          <td className="px-3 py-2 tabular-nums">{hm(x.sai)}</td>
+          <td className="px-3 py-2 tabular-nums">{hm(x.sai)}{x.inferida&&<span className="text-amber-600 font-bold" title="Saída inferida: a última batida do dia foi marcada em outro botão">*</span>}</td>
           <td className="px-3 py-2 tabular-nums font-bold text-slate-900">{x.trab?fmtHoras(x.trab):"—"}</td>
           {ehFree ? <td className="px-3 py-2">{x.valor!=null?<Badge tone="free">{fmtBRL(x.valor)}</Badge>:"—"}</td> : <>
           <td className="px-3 py-2">{x.ext50+x.ext100>0 ? <div className="flex flex-col gap-0.5">{x.ext50>0&&<Badge tone="green">Sim · +{fmtHoras(x.ext50)} (60%)</Badge>}{x.ext100>0&&<Badge tone="amber">Sim · +{fmtHoras(x.ext100)} (100%)</Badge>}</div> : <span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
           <td className="px-3 py-2">{x.not>0?<Badge tone="violet">{fmtHoras(x.not)}</Badge>:<span className="text-xs text-slate-400">{x.semPonto?"—":"Não"}</span>}</td>
           <td className="px-3 py-2">{x.atraso>0?<Badge tone="red">{x.atraso} min</Badge>:<span className="text-slate-300">—</span>}</td></>}
           <td className="px-3 py-2">{x.folga&&x.semPonto ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">Folga</span> : x.atestado ? <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700 whitespace-nowrap">Atestado (abonado)</span> : <span className="whitespace-nowrap"><Badge tone={x.falta?"red":x.completo?"green":"amber"}>{x.sit}</Badge></span>}{x.ajuste&&<div className="text-[10px] text-slate-400 mt-0.5">com ajuste/lançado pelo gestor</div>}</td>
-        </tr>)}
+        </tr>, abertoK===x.k && <tr key={x.k+"-b"} className="bg-slate-50"><td colSpan={12} className="px-4 py-3" aria-label={"Batidas originais "+x.nome}>
+          <div className="text-xs font-bold text-slate-700 mb-1">Batidas registradas em {fmtDataBR(x.data)} (como foram gravadas)</div>
+          <div className="flex flex-wrap gap-1.5">{x.regs.slice().sort((a,b)=>(Number(a.ts)||0)-(Number(b.ts)||0)).map((r,i)=><span key={r._docId||i} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 text-xs">
+            <b>{String(r.hora||"").slice(0,5)||hm((Number(r.min)||0)*60)}</b> {({"Entrada":"Entrada","Início intervalo":"Saída p/ almoço","Fim intervalo":"Retorno do almoço","Saída":"Saída final"})[r.acao]||r.acao}
+            {r.protocolo&&<span className="text-slate-400">· prot. {r.protocolo}</span>}{(r.ajuste||r.lancadoGestor)&&<span className="text-amber-600">· ajuste</span>}{r.virouDia&&<span className="text-indigo-600">· após meia-noite</span>}</span>)}</div>
+          {x.inferida && <div className="text-[11px] text-amber-700 mt-1">* A última batida foi feita no botão errado (a pessoa já estava trabalhando) — o sistema considerou como <b>saída</b>. Confira com o comprovante do colaborador.</div>}
+          {!x.completo && <div className="text-[11px] text-rose-600 mt-1">Sem saída registrada. Se a pessoa bateu e não aparece aqui, a batida não chegou ao sistema: lance a saída em <b>Ajustes de ponto</b> (ou peça para ela enviar a solicitação de ajuste com o horário do comprovante).</div>}
+        </td></tr>])}
         {vis.length===0 && <tr><td colSpan={12} className="px-4 py-8 text-center text-slate-400">{busca||so?"Ninguém com esse filtro no período.":"Nenhum ponto nem escalado no período"+(casaNome?" nesta casa":"")+"."}</td></tr>}
       </tbody></table>}</RolagemX>
-    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 60% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. Linha laranja = folga na escala · vermelha piscando = falta · azul piscando = atestado. A casa é a escolhida nos botões do topo.</div>
+    <div className="px-5 py-2 text-[11px] text-slate-400 border-t border-slate-50">Mesma conta da folha: hora extra 60% acima da jornada no dia, 100% em folga ou feriado; adicional noturno das 22h às 5h (hora reduzida). Atraso = entrada depois do horário da escala, acima de 10 min. Linha laranja = folga na escala · vermelha piscando = falta · azul piscando = atestado. Clique numa linha para ver as batidas originais. * = saída inferida. A casa é a escolhida nos botões do topo.</div>
   </Card>; }
 function PontoLive() {
   const { registros:registrosAll, clts, freelas, unidades, escala, escalaOv, pontoHist, valorFreela } = useStore();
@@ -3258,6 +3286,7 @@ function PontoKiosk({ mode, onClose }) {
   const [geo,setGeo]=useState(null);
   const [geoErr,setGeoErr]=useState(null);
   const [acao,setAcao]=useState("Entrada");     // ação canônica escolhida
+  const [pendLocal,setPendLocal]=useState([]);  // batidas feitas neste aparelho ainda não confirmadas pelo banco
   const [acaoLabel,setAcaoLabel]=useState("");  // rótulo amigável (ex.: "Saída para almoço")
   const [painel,setPainel]=useState(false);     // painel de status do colaborador
   const [comprovante,setComprovante]=useState(null); // comprovante digital da marcação
@@ -3350,7 +3379,10 @@ function PontoKiosk({ mode, onClose }) {
   // ===== Estado do colaborador hoje (deriva das batidas reais) — casa por pid/CPF/nome =====
   const _hojeK=hojeStr();
   const regsDaPessoa=(p)=>(registros||[]).filter(r=> p && ((r.pid&&String(r.pid)===String(p.id)) || (r.cpf&&soDigitos(r.cpf)===soDigitos(p.cpf)) || r.nome===p.nome));
-  const _todosMeus=regsDaPessoa(pSel);
+  // batidas feitas NESTE aparelho que o banco ainda não devolveu (internet lenta): já contam para o estado,
+  // para a tela não oferecer de novo o mesmo botão (era assim que "Retorno do almoço" virava a saída do dia)
+  const _regsBanco=regsDaPessoa(pSel); const _protos=new Set(_regsBanco.map(r=>r.protocolo).filter(Boolean));
+  const _todosMeus=[...pendLocal.filter(x=>pSel && String(x.pid)===String(pSel.id) && !_protos.has(x.protocolo) && Date.now()-x.ts<6*3600*1000), ..._regsBanco].sort((a,b)=>(Number(b.ts)||0)-(Number(a.ts)||0));
   const viradaTurno=pSel?turnoAbertoOntem(_todosMeus):null;   // turno de ontem ainda aberto depois da meia-noite
   const meusRegs= viradaTurno ? viradaTurno.regs : _todosMeus.filter(r=>!r.data||r.data===_hojeK); // mais recente primeiro
   const ultimaAcao=meusRegs[0]?.acao;
@@ -3364,7 +3396,7 @@ function PontoKiosk({ mode, onClose }) {
   // ações disponíveis conforme TIPO + estado
   const acoesDisponiveis = mode==="free"
     ? (estado==="aguardando"?["Entrada"] : estado==="trabalhando"?["Saída"] : [])
-    : (estado==="aguardando"?["Entrada"] : estado==="trabalhando"?["Início intervalo","Saída"] : estado==="pausa"?["Fim intervalo"] : []);
+    : (estado==="aguardando"?["Entrada"] : estado==="trabalhando"?["Início intervalo","Saída"] : estado==="pausa"?["Fim intervalo","Saída"] : []);
 
   // inicia uma marcação (selfie+GPS) para a ação escolhida no painel
   const iniciarAcao=(canon)=>{ setAcao(canon); setAcaoLabel(rotuloAcao(canon)); setFoto(null); setGeo(null); setGeoErr(null); setPainel(false); setStep(1); };
@@ -3373,8 +3405,10 @@ function PontoKiosk({ mode, onClose }) {
     const now=new Date();
     const hora=now.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
     const protocolo=(soDigitos(pSel?.cpf).slice(-4)||"0000")+"-"+now.getTime().toString(36).slice(-5).toUpperCase();
-    addRegistro({ nome: pSel?.nome || "Colaborador", pid: pSel?.id!=null?String(pSel.id):null, cpf: soDigitos(pSel?.cpf), tipo:mode, acao, unidade:unidade.nome, hora, geo:true, selfie:true, foto, protocolo,
+    const tsAgora=now.getTime();
+    addRegistro({ nome: pSel?.nome || "Colaborador", pid: pSel?.id!=null?String(pSel.id):null, cpf: soDigitos(pSel?.cpf), tipo:mode, acao, unidade:unidade.nome, hora, geo:true, selfie:true, foto, protocolo, ts:tsAgora,
       ...(viradaTurno?{data:viradaTurno.data, dia:viradaTurno.data, dataReal:hojeStr(), virouDia:true}:{}) });
+    setPendLocal(p=>[{pid:pSel?.id!=null?String(pSel.id):null, nome:pSel?.nome, acao, hora, min:now.getHours()*60+now.getMinutes(), ts:tsAgora, protocolo, data:viradaTurno?viradaTurno.data:hojeStr()}, ...p].slice(0,20));
     const jor = acao==="Saída" ? jornadaDoDia([...meusRegs,{acao,hora,min:now.getHours()*60+now.getMinutes()}]) : null;
     setComprovante({ acao, label:acaoLabel||rotuloAcao(acao), hora, unidade:unidade.nome, nome:pSel?.nome, protocolo, encerrou:acao==="Saída", jor });
     setStep(0);
@@ -9610,15 +9644,23 @@ const hhmm=(min)=> min? Math.floor(min/60)+":"+String(Math.round(min%60)).padSta
 //  • horas extras (ponto) • faltas com/sem justificativa (escala + dossiê) • atestados SÓ acima de 2 dias seguidos • atrasos (ponto × horário da escala + dossiê)
 const TOLERANCIA_ATRASO=10;   // CLT art. 58 §1º: até 10 min no dia não conta
 // Atrasos do ponto: entrada batida × início do horário da escala (ou do cadastro), acima da tolerância e até 3h (mais = troca de turno)
+// Atrasos e saídas antecipadas do ponto (CLT art. 58 §1º): entrada depois e saída antes do horário da escala (ou do cadastro).
+// Até 10 min somados no dia não contam; passou disso, conta tudo. Diferenças acima de 3h = troca de turno (não é atraso).
 function atrasosPontoDe(c, dias, escala, escalaOv){
   const minDe=(h)=>{ const m=/(\d{1,2}):(\d{2})/.exec(String(h||"")); return m?Number(m[1])*60+Number(m[2]):null; };
+  const fimDe=(h)=>{ const m=/[–-]\s*(\d{1,2}):(\d{2})/.exec(String(h||"")); return m?Number(m[1])*60+Number(m[2]):null; };
+  const dif0=(a,b)=>{ let d=(((a%1440)+1440)%1440)-b; if(d< -720) d+=1440; if(d>720) d-=1440; return d; };
   const out=[];
   (dias||[]).forEach(d=>{ const e=(d.punches||[]).find(p=>p.acao==="Entrada"); if(!e||e.min==null) return;
     const aloc=c.unidade!=null?diaEscala(escala,escalaOv,c.unidade,d.data,wdDe(d.data)).find(a=>String(a.pid)===String(c.id)&&a.tipo==="clt"):null;
     if(aloc && aloc.turno==="folga") return;
     const ini0=minDe(aloc&&aloc.h) ?? minDe(c.horaEntrada); if(ini0==null) return;
-    let dif=(((e.min%1440)+1440)%1440)-ini0; if(dif< -720) dif+=1440; if(dif>720) dif-=1440;
-    if(dif>TOLERANCIA_ATRASO && dif<=180) out.push({data:d.data, min:Math.round(dif), fonte:"ponto"}); });
+    const fim0=fimDe(aloc&&aloc.h) ?? minDe(c.horaSaida);
+    let atr=dif0(e.min,ini0); atr=(atr>0&&atr<=180)?atr:0;
+    const sP=(d.punches||[]).filter(p=>p.acao==="Saída").pop(); let ant=0;
+    if(sP && sP.min!=null && fim0!=null){ const x=-dif0(sP.min,fim0); ant=(x>0&&x<=180)?x:0; }
+    const tot=atr+ant;
+    if(tot>TOLERANCIA_ATRASO) out.push({data:d.data, min:Math.round(tot), entrada:Math.round(atr), saida:Math.round(ant), fonte:"ponto"}); });
   return out; }
 function apontamentoContabDe(c, l, ctx){
   const {escala,escalaOv,atestados,getDossie,ini,fim}=ctx; const naM=(d)=>!!d&&d>=ini&&d<=fim;
@@ -9636,13 +9678,7 @@ function apontamentoContabDe(c, l, ctx){
   const atestadosCurtos=grupos.filter(g=>g.dias<=2 && (naM(g.ini)||naM(g.fim))).reduce((s2,g)=>s2+g.dias,0);
   // atrasos: entrada batida × início do horário da escala (ou do cadastro), acima da tolerância
   const minDe=(h)=>{ const m=/(\d{1,2}):(\d{2})/.exec(String(h||"")); return m?Number(m[1])*60+Number(m[2]):null; };
-  const atrasos=[]; const comAuto=new Set();
-  (l.dias||[]).forEach(d=>{ const e=(d.punches||[]).find(p=>p.acao==="Entrada"); if(!e||e.min==null) return;
-    const aloc=c.unidade!=null?diaEscala(escala,escalaOv,c.unidade,d.data,wdDe(d.data)).find(a=>String(a.pid)===String(c.id)&&a.tipo==="clt"):null;
-    if(aloc && aloc.turno==="folga") return;
-    const ini0=minDe(aloc&&aloc.h) ?? minDe(c.horaEntrada); if(ini0==null) return;
-    let dif=(((e.min%1440)+1440)%1440)-ini0; if(dif< -720) dif+=1440; if(dif>720) dif-=1440;
-    if(dif>TOLERANCIA_ATRASO && dif<=180){ atrasos.push({data:d.data, min:Math.round(dif), fonte:"ponto"}); comAuto.add(d.data); } });
+  const atrasos=atrasosPontoDe(c, l.dias, escala, escalaOv); const comAuto=new Set(atrasos.map(a=>a.data));
   fs.filter(x=>x.tipo==="atraso" && naM(x.data) && !comAuto.has(x.data)).forEach(x=>atrasos.push({data:x.data, min:Math.round((Number(x.horas)||0)*60), fonte:"dossiê", obs:x.obs||""}));
   atrasos.sort((a,b)=>a.data.localeCompare(b.data));
   return { he50:l.extrasMin||0, he100:l.extras100Min||0, heNot:(l.extNot50Min||0)+(l.extNot100Min||0), noturno:l.notMin||0, temHE:(l.extrasMin||0)+(l.extras100Min||0)>0,
