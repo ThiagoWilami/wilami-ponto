@@ -77,6 +77,36 @@ Identifique o tipo do documento e extraia apenas o que está escrito e legível 
 Datas sempre no formato AAAA-MM-DD. CPF como 000.000.000-00, CNPJ como 00.000.000/0000-00, CEP como 00000-000. Nomes como aparecem no documento.
 Em "legivel", diga se a imagem permite ler o documento. Em "observacao", explique em uma frase curta, em português, qualquer problema (foto cortada, borrada, documento vencido) ou null se estiver tudo certo.`;
 
+// Modo "pedido_vt": relatório de pedido de vale-transporte (ex.: Caju) → valor de cada colaborador
+const SCHEMA_PEDIDO = {
+  type: "object",
+  additionalProperties: false,
+  required: ["legivel", "observacao", "nomePedido", "feitoEm", "total", "itens"],
+  properties: {
+    legivel: { type: "boolean" },
+    observacao: { type: ["string", "null"] },
+    nomePedido: { type: ["string", "null"], description: "Nome do pedido, como aparece no relatório" },
+    feitoEm: { type: ["string", "null"], description: "Data em que o pedido foi feito, AAAA-MM-DD" },
+    total: { type: ["number", "null"], description: "Valor total do pedido em reais" },
+    itens: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["nome", "cpf", "valor"],
+        properties: {
+          nome: { type: "string", description: "Nome do colaborador como aparece no relatório" },
+          cpf: { type: ["string", "null"], description: "CPF só com os 11 números, se constar" },
+          valor: { type: "number", description: "Valor total creditado ao colaborador em reais (soma dos valores fixo e flexível)" },
+        },
+      },
+    },
+  },
+};
+const INSTRUCOES_PEDIDO = `Você lê relatórios de pedido de vale-transporte/benefícios (por exemplo, da Caju) de uma empresa brasileira.
+Liste TODOS os colaboradores do relatório, em todas as páginas, com o valor creditado a cada um (some o valor fixo e o flexível). Valores em reais como número (ex.: 253.70). CPF só com os números.
+Não invente nem deduza nada: copie exatamente o que está escrito. Em "legivel", diga se foi possível ler o relatório; em "observacao", explique qualquer problema em uma frase curta, em português, ou null.`;
+
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   try {
@@ -110,6 +140,8 @@ module.exports = async function handler(req, res) {
       ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: dados } }
       : { type: "image", source: { type: "base64", media_type: mime, data: dados } };
     const dica = b.esperado ? `O candidato enviou este arquivo como: ${String(b.esperado).slice(0, 80)}.` : "";
+    const modoPedido = b.modo === "pedido_vt";
+    if (modoPedido && !usuario) return res.status(401).json({ erro: "Entre no painel para ler pedidos." });
 
     const client = new Anthropic();
     const resposta = await client.beta.messages.create({
@@ -117,9 +149,9 @@ module.exports = async function handler(req, res) {
       max_tokens: 8000,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
-      system: INSTRUCOES,
-      messages: [{ role: "user", content: [anexo, { type: "text", text: (dica + " Extraia os dados deste documento.").trim() }] }],
+      output_config: { effort: "low", format: { type: "json_schema", schema: modoPedido ? SCHEMA_PEDIDO : SCHEMA } },
+      system: modoPedido ? INSTRUCOES_PEDIDO : INSTRUCOES,
+      messages: [{ role: "user", content: [anexo, { type: "text", text: modoPedido ? "Liste os colaboradores e valores deste pedido." : (dica + " Extraia os dados deste documento.").trim() }] }],
     });
 
     if (resposta.stop_reason === "refusal") {

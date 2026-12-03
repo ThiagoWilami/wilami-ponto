@@ -4633,6 +4633,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
   // ---- dar baixa / desfazer ----
   const [baixa,setBaixa]=useState(null);
   const [vtAberto,setVtAberto]=useState(null);   // {k, data, valor, obs}
+  const [pedEd,setPedEd]=useState(null);         // editor do pedido Caju (VT)
   const abrirBaixa=(l)=>{ const pr=prefBaixa(l.tipo); const n=Math.min(4,Math.max(1,Number(pr.n)||1)); const forma=pr.forma||(l.tipo==="vt"?"Dinheiro":"Pix");
     // VT com pedido Caju registrado: sugere o valor que foi colocado no cartão (não o recálculo de hoje)
     const pedI=l.tipo==="vt" ? (((aj.__pedidoVT||{}).itens||{})[String(l.pid)]) : null;
@@ -4966,7 +4967,23 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
     const registrarPedido=()=>{ if(pedido && !confirm("Já existe um pedido registrado em "+new Date(pedido.em).toLocaleString("pt-BR")+". Substituir pelos valores de hoje?")) return;
       const itens={}; vts.forEach(l=>{ const x=info(l); if(l.previsto>0.009) itens[String(l.pid)]={valor:r2(l.previsto),dias:x.dias,vtDia:x.vtDia,faltas:x.faltasQtd,nome:l.nome}; });
       salvar(c=>({...c,aj:{...c.aj,__pedidoVT:{em:Date.now(),itens}}})); toast("Pedido Caju registrado: "+Object.keys(itens).length+" pessoa(s) · "+fmtBRL(r2(Object.values(itens).reduce((s2,i)=>s2+i.valor,0)))); };
-    const difPed=(l)=>{ const p=pedDe(l); return p ? r2(l.previsto-(Number(p.valor)||0)) : 0; };
+    const difPed=(l)=>{ const p=pedDe(l); return p ? r2((Number(l.previstoOrig)||l.previsto)-(Number(p.valor)||0)) : 0; };
+    // ---- Pedido Caju: valores que foram para o cartão (lidos do PDF ou digitados) ----
+    const normN=(t)=>normTxt(String(t||"")).replace(/[^a-z ]/g,"").trim().split(/\s+/).filter(w=>w.length>2);
+    const casaNome=(a,b)=>{ const x=normN(a), y=normN(b); if(!x.length||!y.length) return false; return x[0]===y[0] && (x[x.length-1]===y[y.length-1] || x.filter(w=>y.includes(w)).length>=2); };
+    const abrirPedEd=()=>{ const it={}; vts.forEach(l=>{ const p=pedDe(l); it[String(l.pid)]=String(p&&p.cartao!=null?p.cartao:(p?r2((Number(p.valor)||0)+taxaDe(l)):comTaxa(l))); }); setPedEd({itens:it, usarComoVT:true, lidos:null, sobra:[], msg:""}); };
+    const lerPdfPed=async(file)=>{ if(!file) return; setPedEd(e=>({...e,lendo:true,msg:""}));
+      try{ const j=await lerPedidoVTIA(file); const sobra=[]; const it={...pedEd.itens};
+        (j.itens||[]).forEach(x=>{ const cpf=soDigitos(x.cpf||""); const l=vts.find(v=>{ const c=soDigitos((v.ref&&v.ref.cpf)||""); return (cpf&&c&&c===cpf) || casaNome(v.nome,x.nome); });
+          if(l) it[String(l.pid)]=String(r2(x.valor)); else sobra.push(x); });
+        setPedEd(e=>({...e,itens:it,lendo:false,lidos:(j.itens||[]).length,sobra,nomePedido:j.nomePedido||"",totalPdf:j.total,msg:j.legivel===false?(j.observacao||"Não foi possível ler o PDF."):""})); }
+      catch(err){ setPedEd(e=>({...e,lendo:false,msg:"Leitura automática indisponível ("+(err&&err.message||err)+"). Digite os valores do pedido."})); } };
+    const salvarPedEd=()=>{ const itens={}; const ajNovo={};
+      vts.forEach(l=>{ const v=String(pedEd.itens[String(l.pid)]??"").replace(",","."); if(v===""||isNaN(Number(v))) return; const cartao=r2(Number(v)); const tx=taxaDe(l)>0&&cartao>taxaDe(l)?taxaDe(l):0; const vtV=r2(cartao-tx); const x=info(l);
+        itens[String(l.pid)]={valor:vtV,cartao,taxa:tx,dias:x.dias,vtDia:x.vtDia,faltas:x.faltasQtd,nome:l.nome};
+        if(pedEd.usarComoVT) ajNovo["vt-"+l.pid]=vtV; });
+      salvar(c=>{ const aj2={...c.aj,__pedidoVT:{em:Date.now(),itens,nome:pedEd.nomePedido||""}}; Object.entries(ajNovo).forEach(([k,v])=>{ aj2[k]={...(aj2[k]||{}),valor:String(v)}; }); return {...c,aj:aj2}; });
+      setPedEd(null); toast("Pedido Caju salvo: "+Object.keys(itens).length+" pessoa(s) · "+fmtBRL(r2(Object.values(itens).reduce((s2,i)=>s2+i.cartao,0)))+" no cartão"+(pedEd.usarComoVT?" · VT do mês = valor do pedido":"")); };
     const motivoPed=(l)=>{ const p=pedDe(l); if(!p) return ""; const x=info(l); const m=[];
       if(Number(p.dias)!==Number(x.dias)) m.push("dias de escala "+p.dias+" → "+x.dias+" (folga/ajuste na escala do mês)");
       if(Number(p.vtDia)!==Number(x.vtDia)) m.push("VT/dia "+fmtBRL(p.vtDia)+" → "+fmtBRL(x.vtDia)+" (cadastro alterado)");
@@ -5025,6 +5042,23 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       }catch(e){ console.error(e); toast("Não foi possível gerar o PDF: "+e.message); } };
     const th="px-3 py-2 font-semibold", td="px-3 py-2 tabular-nums whitespace-nowrap";
     return <>
+      <Modal open={!!pedEd} onClose={()=>setPedEd(null)} wide>{pedEd && <div className="p-5" aria-label="Editor pedido Caju">
+        <div className="text-lg font-bold text-slate-900">Pedido Caju · {fmtCompetencia(ymRef)}</div>
+        <p className="text-xs text-slate-500 mb-3">Valor que foi para o cartão de cada pessoa (como no relatório da Caju — já com a taxa de {fmtBRL(taxaUn)}). Envie o PDF do relatório para preencher sozinho, ou digite.</p>
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-dashed border-slate-300 cursor-pointer text-sm hover:border-brand-400"><Icon d={I.upload} className="w-4 h-4"/>{pedEd.lendo?"Lendo o PDF…":"Ler PDF do relatório da Caju"}<input type="file" accept="application/pdf,image/*" className="hidden" aria-label="PDF do pedido Caju" onChange={e=>lerPdfPed(e.target.files&&e.target.files[0])}/></label>
+          <label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={!!pedEd.usarComoVT} onChange={e=>setPedEd({...pedEd,usarComoVT:e.target.checked})} aria-label="Usar pedido como VT do mês"/>Usar o pedido como o VT do mês (relatório igual ao da Caju)</label></div>
+        {pedEd.msg && <div className="mb-2 p-2 rounded-lg bg-amber-50 text-amber-800 text-xs">{pedEd.msg}</div>}
+        {pedEd.lidos!=null && <div className="mb-2 text-xs text-emerald-700">{pedEd.lidos} pessoa(s) lidas do PDF{pedEd.nomePedido?" · "+pedEd.nomePedido:""}{pedEd.totalPdf?" · total "+fmtBRL(pedEd.totalPdf):""}.</div>}
+        {(pedEd.sobra||[]).length>0 && <div className="mb-2 p-2 rounded-lg bg-rose-50 text-rose-700 text-xs">No PDF, sem VT no sistema neste mês: {pedEd.sobra.map(x=>x.nome+" ("+fmtBRL(x.valor)+")").join(" · ")}</div>}
+        <div className="max-h-[55vh] overflow-auto border border-slate-100 rounded-xl"><table className="w-full text-sm"><thead className="bg-slate-50 text-xs text-slate-500 sticky top-0"><tr><th className="px-3 py-2 text-left">Colaborador</th><th className="px-3 py-2 text-right">Calculado (VT + taxa)</th><th className="px-3 py-2 text-right">No cartão (pedido)</th><th className="px-3 py-2 text-right">Diferença</th></tr></thead>
+          <tbody className="divide-y divide-slate-50">{vts.map(l=>{ const v=pedEd.itens[String(l.pid)]; const n=Number(String(v??"").replace(",",".")); const calc=r2((Number(l.previstoOrig)||0)+taxaDe(l)); const d=(v===""||isNaN(n))?null:r2(n-calc);
+            return <tr key={l.k}><td className="px-3 py-1.5">{l.nome}</td><td className="px-3 py-1.5 text-right tabular-nums text-slate-500">{fmtBRL(calc)}</td>
+              <td className="px-3 py-1.5 text-right"><input value={v??""} onChange={e=>setPedEd(p=>({...p,itens:{...p.itens,[String(l.pid)]:e.target.value}}))} className="w-28 px-2 py-1 rounded-lg border border-slate-200 text-right tabular-nums" aria-label={"Pedido Caju valor "+l.nome}/></td>
+              <td className={cx("px-3 py-1.5 text-right tabular-nums text-xs",d==null||Math.abs(d)<0.01?"text-slate-300":d>0?"text-violet-700":"text-amber-700")}>{d==null?"—":Math.abs(d)<0.01?"igual":(d>0?"+":"−")+fmtBRL(Math.abs(d))}</td></tr>; })}</tbody>
+          <tfoot className="bg-slate-50 font-bold"><tr><td className="px-3 py-2">Total</td><td className="px-3 py-2 text-right tabular-nums">{fmtBRL(r2(vts.reduce((s2,l)=>s2+(Number(l.previstoOrig)||0)+taxaDe(l),0)))}</td><td className="px-3 py-2 text-right tabular-nums" aria-label="Total pedido Caju editor">{fmtBRL(r2(vts.reduce((s2,l)=>s2+(Number(String(pedEd.itens[String(l.pid)]??"").replace(",","."))||0),0)))}</td><td/></tr></tfoot></table></div>
+        <div className="flex gap-2 mt-4"><Btn variant="ghost" onClick={()=>setPedEd(null)}>Cancelar</Btn><Btn className="flex-1" icon={I.check} onClick={salvarPedEd}>Salvar pedido</Btn></div>
+      </div>}</Modal>
       <div className="mb-3 p-3 rounded-xl bg-amber-50 text-amber-900 text-xs">
         <b>Como o VT é calculado:</b> pago <b>adiantado</b> no início do mês = valor do dia × dias de trabalho previstos na escala da pessoa (folgas fora, proporcional à admissão).
         As <b>faltas</b> de um mês são descontadas no VT do <b>mês seguinte</b>.{taxaUn>0 && <> A recarga soma a <b>taxa do Caju de {fmtBRL(taxaUn)}</b> por pessoa (Configurações).</>} VT pago a mais abate o salário do mesmo mês (ou vira desconto no mês seguinte, se você escolheu assim).
@@ -5045,7 +5079,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
             <td className={cx(td,x.faltasValor?"text-rose-600":"text-slate-300")}>{x.faltasValor?"−"+fmtBRL(x.faltasValor)+" ("+x.faltasQtd+")":"—"}</td>
             <td className={cx(td,l.cred?"text-violet-700":"text-slate-300")}>{l.cred?"−"+fmtBRL(l.cred):"—"}{l.credAnulado&&<div className="text-[10px] text-amber-700">antigo {fmtBRL(l.credGrav)} {l.cred>0?"reduzido":"anulado"}</div>}</td>
             <td className={cx(td,"font-bold text-slate-900")} aria-label={"VT do mês "+l.nome}>{fmtBRL(l.previsto)}</td>
-            <td className={td} aria-label={"Pedido Caju "+l.nome}>{pedDe(l)?<><div className="text-slate-700">{fmtBRL(pedDe(l).valor)}</div>{Math.abs(difPed(l))>0.009&&<div className={cx("text-[10px] font-semibold",difPed(l)<0?"text-violet-700":"text-amber-700")} title={motivoPed(l)}>{difPed(l)<0?"−":"+"}{fmtBRL(Math.abs(difPed(l)))} hoje</div>}</>:<span className="text-slate-300">—</span>}</td>
+            <td className={td} aria-label={"Pedido Caju "+l.nome}>{pedDe(l)?<><div className="text-slate-700">{fmtBRL(pedDe(l).valor)}</div>{Math.abs(difPed(l))>0.009&&<div className={cx("text-[10px] font-semibold",difPed(l)<0?"text-violet-700":"text-amber-700")} title={motivoPed(l)}>cálculo {difPed(l)<0?"−":"+"}{fmtBRL(Math.abs(difPed(l)))}</div>}</>:<span className="text-slate-300">—</span>}</td>
             <td className={cx(td,"text-slate-500")}>{taxaDe(l)?"+"+fmtBRL(taxaDe(l)):"—"}{(l.pagos||[]).some(p=>Number(p.taxaRecarga)>0) && <div className="text-[10px] text-emerald-600">taxa paga</div>}</td>
             <td className={cx(td,"font-bold text-brand-700")} aria-label={"Total recarga "+l.nome}>{fmtBRL(comTaxa(l))}</td>
             <td className={cx(td,"text-emerald-600")}>{l.pago?fmtBRL(l.pago):"—"}</td>
@@ -5069,7 +5103,8 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
         {vts.length>0 && <tfoot><tr className="border-t-2 border-slate-100 bg-slate-50/60 font-bold"><td/><td className="px-3 py-2">Total</td><td/><td/><td className={td}>{fmtBRL(tot.bruto)}</td><td className={cx(td,"text-rose-600")}>{tot.faltas?"−"+fmtBRL(tot.faltas):"—"}</td><td className={cx(td,"text-violet-700")}>{tot.cred?"−"+fmtBRL(tot.cred):"—"}</td><td className={td}>{fmtBRL(tot.prev)}</td><td className={td}>{pedido?fmtBRL(r2(Object.values(pedido.itens||{}).reduce((s2,i)=>s2+(Number(i.valor)||0),0))):"—"}</td><td className={td}>{tot.taxa?"+"+fmtBRL(tot.taxa):"—"}</td><td className={cx(td,"text-brand-700")} aria-label="Total recarga geral">{fmtBRL(tot.comTaxa)}</td><td className={cx(td,"text-emerald-600")}>{fmtBRL(tot.pago)}</td><td className={cx(td,"text-amber-700")}>falta {fmtBRL(tot.falta)}</td><td/><td/></tr></tfoot>}
       </table></RolagemX></Card>
       <Card className="p-4 flex flex-wrap items-center gap-2"><div className="font-bold text-slate-800 mr-2">Relatório analítico do VT</div><div className="flex-1"/>
-        <Btn variant="soft" icon={I.check} onClick={registrarPedido} aria-label="Registrar pedido Caju">{pedido?"Pedido Caju de "+new Date(pedido.em).toLocaleDateString("pt-BR")+" · refazer":"Registrar pedido Caju (guardar valores de hoje)"}</Btn>
+        <Btn variant="soft" icon={I.check} onClick={abrirPedEd} aria-label="Pedido Caju">{pedido?"Pedido Caju de "+new Date(pedido.em).toLocaleDateString("pt-BR")+" · conferir/editar":"Pedido Caju (importar PDF ou digitar)"}</Btn>
+        <Btn variant="ghost" onClick={registrarPedido} aria-label="Registrar pedido Caju">Guardar valores de hoje como pedido</Btn>
         <Btn icon={I.download} onClick={exportarVTExcel}>Excel (com dias contados)</Btn><Btn variant="soft" icon={I.download} onClick={exportarVTPdf}>PDF analítico</Btn></Card>
       {modalBaixa}
     </>;
@@ -10358,6 +10393,15 @@ function useConvites(ativo){
   },[ativo]);
   return items;
 }
+// Lê o relatório de um pedido de VT (ex.: Caju) com a IA → [{nome, cpf, valor}]
+async function lerPedidoVTIA(file){
+  const du=await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); });
+  let dados=du, mime=file.type||"application/pdf"; if(/^image\//.test(mime)){ dados=await compressImg(du,1800,0.85); mime="image/jpeg"; }
+  const user=window.__WPAUTH&&window.__WPAUTH.currentUser; const token=user? await user.getIdToken().catch(()=>"") : "";
+  const r=await fetch("/api/extrair",{ method:"POST", headers:{"Content-Type":"application/json", ...(token?{Authorization:"Bearer "+token}:{})}, body:JSON.stringify({ modo:"pedido_vt", mime, base64:dados.split(",")[1], tenant:WP_TENANT||"" }) });
+  let j=null; try{ j=await r.json(); }catch(e){}
+  if(!r.ok) throw new Error((j&&j.erro)||("Falha na leitura ("+r.status+")"));
+  return j; }
 // Lê um arquivo com a IA (via /api/extrair). Imagens são reduzidas antes do envio.
 async function lerDocumentoIA(arquivo, esperado, convite){
   let du=arquivo.dados, mime=arquivo.mime;
