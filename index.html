@@ -919,7 +919,9 @@ function calcFolhaLinha(c, ctx){
   // e gratificação = o que faltar para o líquido chegar ao combinado (não abaixa extras: se passar, recebe mais).
   // CLT+ (registrado pela contabilidade): INSS do empregado descontado na folha, como no holerite.
   const registradoFolha = !porDia && c.vinculo!=="fixo" && ehCltMais(c, CLT_MAIS_ENV.v);
-  const modoContab = registradoFolha && combinadoMes>0;
+  // combinado (gratificação) só vale no mês com 15 dias ou mais de contrato; quem entrou depois disso (ex.: dia 19)
+  // recebe só o salário proporcional, como no holerite da contabilidade
+  const modoContab = registradoFolha && combinadoMes>0 && !(diasContrato<15);
   // CLT+ com combinado: a falta não vira rubrica — o combinado do mês cai 1/30 por falta (como a contabilidade fecha)
   const combinadoFaltas = modoContab ? Math.floor(combinadoMes*Math.max(0,30-nFaltas)/30*100+1e-6)/100 : 0;
   const descFaltasCombinado = modoContab ? Math.round((combinadoMes-combinadoFaltas)*100)/100 : 0;
@@ -966,7 +968,7 @@ function calcFolhaLinha(c, ctx){
   const gorjeta=Number(gorjetasCLT[c.id+"|"+ymRef]||0);
   // o combinado também é proporcional aos dias de contrato no mês (quem entra no dia 27 não tem garantia do mês inteiro)
   // CLT+ (padrão contabilidade): o combinado é LÍQUIDO e vale cheio no mês da admissão; faltas reduzem o combinado.
-  const combinado=porDia ? 0 : modoContab ? combinadoFaltas : (combinadoMes>0 && diasContrato<30) ? Math.round(combinadoMes*diasContrato/30*100)/100 : combinadoMes;
+  const combinado=porDia ? 0 : modoContab ? combinadoFaltas : (registradoFolha && diasContrato<15) ? 0 : (combinadoMes>0 && diasContrato<30) ? Math.round(combinadoMes*diasContrato/30*100)/100 : combinadoMes;
   const recebido=salario+extrasVal+notVal+dsrReflexo+gorjeta;
   let reposicao=0, inss=0, inssBase=0;
   if(modoContab){
