@@ -509,6 +509,10 @@ const inssDe=(b)=>{ b=Math.max(0,Number(b)||0); const t=INSS_TAB.find(x=>b<=x[0]
 const baseParaLiquido=(liq)=>{ liq=Math.max(0,Number(liq)||0); for(const [lim,r,d] of INSS_TAB){ const b=(liq-d)/(1-r); if(b<=lim+0.005) return Math.round(b*100)/100; } return Math.round((liq+inssDe(INSS_TAB[INSS_TAB.length-1][0]))*100)/100; };
 // quem é CLT+ (registro da contabilidade) — preenchido pelo store para o cálculo da folha
 const CLT_MAIS_ENV={ v:{} };
+// PJ pago fora do sistema (migração da folha): {idDoPJ: "AAAA-MM"} = fora da folha a partir desse mês
+const PJ_FORA_ENV={ v:{}, set:null };
+function pjForaNoMes(id, ym){ const d=(PJ_FORA_ENV.v||{})[String(id)]; return !!d && String(ym||"")>=d; }
+function pjMarcarFora(id, ym, fora){ if(!PJ_FORA_ENV.set) return; PJ_FORA_ENV.set(prev=>{ const o={...(prev||{})}; if(fora) o[String(id)]=ym; else delete o[String(id)]; return o; }); }
 // extras: minutos de hora extra "normal" (acima de 8h em dia útil)
 // extras100: minutos de hora extra 100% (trabalho em dia de FOLGA) — Freela nunca gera extras.
 function extrasDe(trabalhado, tipo, ehFolga){
@@ -1541,6 +1545,8 @@ function StoreProvider({children}) {
   EMPRESAS_ENV.principal=empresaEfetiva(empresaContratante); EMPRESAS_ENV.extras=empresasExtra||[];
   const [envContab,setEnvContab]=usePersist("envioContabilidade",{});   // admissões enviadas à contabilidade
   CLT_MAIS_ENV.v=envContab||{};
+  const [pjForaFolha,setPjForaFolha]=usePersist("pjForaFolha",{});
+  PJ_FORA_ENV.v=pjForaFolha||{}; PJ_FORA_ENV.set=setPjForaFolha;
   const [apontContab,setApontContab]=usePersist("apontamentosContab",[]);   // apontamentos da folha enviados à contabilidade
   const [finCfg,setFinCfg]=usePersist("financeiroCfg",{});             // e-mails do financeiro (aviso de nota fiscal PJ)
   const [contabCfg,setContabCfg]=usePersist("contabilidadeCfg",{});     // e-mail da contabilidade, empresa/CNPJ por unidade
@@ -2208,12 +2214,12 @@ function CMOPage(){
         const vtPessoa=r2(l.vtLiquido!=null?l.vtLiquido:(l.vt||0));
         const d13p=decimoTerceiroDe(c, ym);   // 13º pago neste mês (1ª parcela em novembro, 2ª em dezembro) — entra no "a pagar", não no custo (já está na reserva de 1/12)
         out.push({k:(fixo?"fixo-":"clt-")+c.id, c, tipo:fixo?"fixo":"clt", rot:fixo?"Freela Fixo":sr?"CLT":"CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:!fixo, ...e, vt, vtDesc:ce.vtDesc, total:ce.total, obs, liq:r2(l.liquido), vtPessoa, pag13:d13p?d13p.valor:0, pag13Txt:d13p?(d13p.parcela+"ª parcela do 13º"):"", inssEmp:r2(l.inss||0), vtDescEmp:r2(l.vtDesconto||0), grat:r2(l.reposicao||0), combinado:l.combinado||0}); });
-    (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && naCasa(pj.unidade)).forEach(pj=>{ const pv=pjValorNoPeriodo(pj,ini,fim); const v=r2(pv.total); if(v<=0) return; const d=pv.det.find(x=>!x.cheio);
+    (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && naCasa(pj.unidade) && !pjForaNoMes(pj.id,ym)).forEach(pj=>{ const pv=pjValorNoPeriodo(pj,ini,fim); const v=r2(pv.total); if(v<=0) return; const d=pv.det.find(x=>!x.cheio);
       out.push({k:"pj-"+pj.id, tipo:"pj", rot:"PJ", nome:pj.nome, cargo:pj.servico||"Prestação de serviço", casa:casaDe(pj.unidade), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, liq:v, vtPessoa:0, inssEmp:0, vtDescEmp:0, obs:d?d.dias+" dia(s) do mês":""}); });
     if(cfg.freelas) (freelasComPagamentos||[]).forEach(f=>{ const js=(f.jornadasHist||[]).filter(j=>nd(j.data) && naCasa(j.unidade)); if(!js.length) return; const v=r2(js.reduce((s,j)=>s+(Number(j.valor)||0),0)); if(v<=0) return;
       out.push({k:"free-"+f.id, tipo:"free", rot:"Freelancer", nome:f.nome, cargo:f.cargo||"Freelancer", casa:[...new Set(js.map(j=>casaDe(j.unidade)))].join(", "), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, liq:v, vtPessoa:0, inssEmp:0, vtDescEmp:0, obs:js.length+" diária(s)"}); });
     const ord={clt:0,conf:1,fixo:2,pj:3,free:4}; return out.sort((a,b)=>(ord[a.tipo]-ord[b.tipo])||b.total-a.total);
-  },[clts,pjs,freelasComPagamentos,registros,pontoHist,ym,uni,cmoConfig,envContab,escala,escalaOv,atestados,cltExtraAjuste,gorjetasCLT,faltaDescontoDesde,feriadosExtras,podeSigilo]); // eslint-disable-line
+  },[clts,pjs,PJ_FORA_ENV.v,freelasComPagamentos,registros,pontoHist,ym,uni,cmoConfig,envContab,escala,escalaOv,atestados,cltExtraAjuste,gorjetasCLT,faltaDescontoDesde,feriadosExtras,podeSigilo]); // eslint-disable-line
   const soma=(arr,k)=>r2(arr.reduce((s,x)=>s+(Number(x[k])||0),0));
   const GRUPOS=[["clt","CLT+ e CLT"],["conf","Gerência & Diretoria"],["fixo","Freela Fixo"],["pj","Prestadores PJ"],["free","Freelancers (diárias)"]];
   const tot=soma(linhas,"total"), totEnc=soma(linhas,"encargos"), totRem=soma(linhas,"rem"), totVT=soma(linhas,"vt");
@@ -4574,7 +4580,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       if(l.vt>0||temAjVT||temPgVT) out.push({k:"vt-"+c.id, tipo:"vt", pid:c.id, ref:c, nome:c.nome, desc:l.vt>0?"VT · "+l.vtDias+" dia(s) de escala"+(l.vtFaltasValor>0?" · − "+l.vtFaltasAnt+" falta(s) de "+fmtCompetencia(l.vtMesAnt):""):"VT combinado do mês", dias:l.vtDias, previsto:(l.vtLiquido!=null?l.vtLiquido:l.vt)||0, vtInfo:l, venc:(c.admissao&&c.admissao>dataVT&&c.admissao<=(fim||"9999"))?c.admissao:dataVT, pix:c.pix||"", unidade:c.unidade});
       // 13º salário (só CLT+): 1ª parcela em novembro (até 30/11) e 2ª em dezembro (até 20/12, com o INSS do 13º)
       const d13=decimoTerceiroDe(c, ymRef); if(d13) out.push({k:"13-"+c.id, tipo:"13", pid:c.id, ref:c, nome:c.nome, desc:d13.desc, dias:null, previsto:d13.valor, d13, venc:d13.venc, pix:c.pix||"", unidade:c.unidade}); });
-    (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim)).filter(naCasa).forEach(pj=>{ const meses=pjMesesNoPeriodo(pj,ini,fim);
+    (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim)).filter(naCasa).filter(pj=>!pjForaNoMes(pj.id,ymRef)).forEach(pj=>{ const meses=pjMesesNoPeriodo(pj,ini,fim);
       const pv=pjValorNoPeriodo(pj,ini,fim); const descPJ=(pj.servico||"Prestação de serviço")+((pv.det.find(d=>!d.cheio))?" · proporcional "+pv.det.filter(d=>!d.cheio).map(d=>d.dias+" dia(s)").join(", "):"");
       const parc=pjParcelasNoMes(pj,ymRef,pv.total);
       if(parc.length<=1) out.push({k:"pj-"+pj.id, tipo:"pj", pid:pj.id, ref:pj, nome:pj.nome, desc:descPJ, dias:null, previsto:pv.total, venc:parc[0].venc, pix:pj.pix||"", unidade:pj.unidade});
@@ -4583,7 +4589,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       const pagos=(pagamentosFreela[String(f.id)]||[]).filter(p=>p.comp?p.comp===ymRef:(p.semana?p.semana.slice(0,7)===ymRef:naData(p.ref||p.data||"")));
       if(!js.length && !pagos.length && !((aj["free-"+f.id]||{}).credito)) return;
       out.push({k:"free-"+f.id, tipo:"free", pid:f.id, ref:f, nome:f.nome, desc:(f.cargo||"Freelancer")+" · "+js.length+" diária(s)", dias:js.length, previsto:js.reduce((s,j)=>s+(Number(j.valor)||0),0), venc:"", pix:f.pix||"", unidade:f.unidade}); });
-    return out; },[clts,pjs,freelasComPagamentos,pagamentosFreela,pagamentosCLT,relFin,ini,fim,uni,apurCLT,escala,escalaOv,vtDiaPagamento,feriadosExtras]); // eslint-disable-line
+    return out; },[clts,pjs,PJ_FORA_ENV.v,freelasComPagamentos,pagamentosFreela,pagamentosCLT,relFin,ini,fim,uni,apurCLT,escala,escalaOv,vtDiaPagamento,feriadosExtras]); // eslint-disable-line
   // ---- pagamentos (baixas) de cada linha: gravados nos mesmos cadastros de pagamento das outras telas ----
   const pagosDaLinha=(l)=>{
     if(l.tipo==="manual") return (l.baixas||[]);
@@ -4883,7 +4889,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
   const inp="px-2 py-1 rounded-lg border border-slate-200 text-sm";
   const linhaTr=(l)=>[<tr key={l.k} className={cx("align-middle", !l.inc&&"opacity-50")}>
       <td className="px-2 py-2 w-8"><input type="checkbox" checked={!!l.inc} onChange={e=>setAj(l.k,"inc",e.target.checked)} aria-label={"Incluir "+l.k} title="Incluir no relatório"/></td>
-      <td className="px-2 py-2"><div className="font-semibold text-slate-800 leading-tight">{l.nome}</div><div className="text-[11px] text-slate-400">{l.desc}</div></td>
+      <td className="px-2 py-2"><div className="font-semibold text-slate-800 leading-tight">{l.nome}</div><div className="text-[11px] text-slate-400">{l.desc}</div>{l.tipo==="pj" && !(l.parcela>1) && <button onClick={()=>{ if(confirm("Tirar "+l.nome+" da folha a partir de "+fmtCompetencia(ymRef)+"? (pago fora do sistema — dá para voltar depois)")) pjMarcarFora(l.pid,ymRef,true); }} className="text-[11px] text-slate-500 hover:text-rose-600 underline" aria-label={"Tirar da folha "+l.nome}>tirar da folha</button>}</td>
       <td className="px-2 py-2"><Badge tone={l.tipo==="pj"?"blue":l.tipo==="vt"?"amber":l.tipo==="fixo"||l.tipo==="free"?"free":l.tipo==="manual"?"slate":"brand"}>{rotTipo(l.tipo)}</Badge></td>
       <td className="px-2 py-2"><input type="number" step="0.01" className={cx(inp,"w-28 text-right tabular-nums",l.editado&&"border-amber-300 bg-amber-50")} value={(aj[l.k]||{}).valor!=null?(aj[l.k]||{}).valor:r2(l.previsto+(l.abateVT||0)+(l.abateAnt||0))} onChange={e=>setAj(l.k,"valor",e.target.value)} aria-label={"Previsto "+l.k} title={l.editado?"Valor ajustado à mão (calculado: "+fmtBRL(l.previstoOrig)+")":l.cred>0?"Calculado "+fmtBRL(l.previstoOrig)+" − "+fmtBRL(l.cred)+" pago a mais no mês anterior":"Valor calculado"}/>{l.abateVT>0&&<div className="text-[10px] text-violet-700 mt-0.5 leading-tight whitespace-nowrap" aria-label={"Final "+l.k}>− {fmtBRL(l.abateVT)} VT = <b>{fmtBRL(l.previsto)}</b></div>}</td>
       <td className="px-2 py-2"><input type="date" className={inp} value={l.venc||""} onChange={e=>setAj(l.k,"pagar",e.target.value)} aria-label={"Vencimento "+l.k}/></td>
@@ -4932,6 +4938,8 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
         <span className="text-xs font-bold uppercase text-slate-400 mr-1">Mostrar</span>
         {TIPOS_CONTA.map(([t,rot])=><button key={t} onClick={()=>togTipo(t)} className={cx("px-3 py-1.5 rounded-lg text-xs font-semibold border", tiposSel.includes(t)?"grad-brand text-white border-transparent":"bg-white border-slate-200 text-slate-500")}>{rot} <span className="opacity-70">{linhas.filter(l=>l.tipo===t).length}</span></button>)}
         <button onClick={()=>setTiposSel(TIPOS_CONTA.map(t=>t[0]))} className="text-xs text-brand-700 hover:underline ml-1">todos</button>
+        {(()=>{ const fora=(pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && pjForaNoMes(pj.id,ymRef)); if(!fora.length) return null;
+          return <div className="w-full mt-1 text-xs text-slate-500" aria-label="PJ fora da folha">PJ fora da folha (pago fora do sistema): {fora.map(pj=><span key={pj.id} className="inline-flex items-center gap-1 mr-2 px-2 py-0.5 rounded-lg bg-slate-100">{pj.nome}<button onClick={()=>pjMarcarFora(pj.id,ymRef,false)} className="text-brand-700 hover:underline" aria-label={"Voltar para a folha "+pj.nome}>voltar</button></span>)}</div>; })()}
       </div>;
   const cardExport=<Card className="p-4 mt-4">
       <div className="font-bold text-slate-800 mb-2">Relatório para o Financeiro</div>
@@ -6233,13 +6241,14 @@ function Financeiro() {
 
   /* ===================== PRESTADORES PJ (valor mensal, sem ponto) ===================== */
   const ymIni=(ini||hojeStr()).slice(0,7);
-  const linhasPJ = (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && (uni==="todas"||pj.unidade===Number(uni)||pj.unidade==="todas"||pj.unidade==null)).map(pj=>{
+  const linhasPJTodos = (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && (uni==="todas"||pj.unidade===Number(uni)||pj.unidade==="todas"||pj.unidade==null)).map(pj=>{
     const pv=pjValorNoPeriodo(pj,ini,fim); const meses=pv.meses; const total=pv.total;
     const pago=(pagamentosPJ[String(pj.id)]||[]).filter(p=>pagoNaCompetencia(p,ymIni,naData)).reduce((s2,p)=>s2+Number(p.valor||0),0);
     return { id:pj.id, nome:pj.nome, cnpj:pj.cnpj||"", servico:pj.servico||"Prestação de serviço", pix:pj.pix||"", banco:pj.banco||"", forma:pj.formaPagamento||"Pix",
       valorMensal:Number(pj.valor||0), meses:meses.length, total, pago, saldo:total-pago, venc:pjVencimento(pj,ymIni), dia:pj.diaPagamento,
-      unidade:(pj.unidade==="todas"||pj.unidade==null)?"Todas as casas":unidadeNome(pj.unidade,unidades), semValor:!Number(pj.valor||0) };
-  }).sort((a,b)=>b.total-a.total);
+      unidade:(pj.unidade==="todas"||pj.unidade==null)?"Todas as casas":unidadeNome(pj.unidade,unidades), semValor:!Number(pj.valor||0), fora:pjForaNoMes(pj.id,ymIni) };
+  }).sort((a,b)=>(a.fora-b.fora)||(b.total-a.total));
+  const linhasPJ = linhasPJTodos.filter(l=>!l.fora);   // desmarcados ("pago fora do sistema") não entram nos totais nem nos envios
   const pjTotal=linhasPJ.reduce((s2,l)=>s2+l.total,0);
   const pjPago=linhasPJ.reduce((s2,l)=>s2+l.pago,0);
 
@@ -6389,9 +6398,10 @@ function Financeiro() {
         <StatCard icon={I.briefcase} label="Prestadores PJ" value={linhasPJ.length} tone="brand"/>
       </div>
       <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-sm min-w-[860px]">
-        <thead><tr className="text-left text-slate-400 border-b border-slate-100">{["Prestador","Serviço","Casa","Valor mensal","Valor do período","Pago","Vencimento","Pix","WhatsApp"].map(h=><th key={h} className="px-4 py-3 font-semibold">{h}</th>)}</tr></thead>
+        <thead><tr className="text-left text-slate-400 border-b border-slate-100">{["Na folha","Prestador","Serviço","Casa","Valor mensal","Valor do período","Pago","Vencimento","Pix","WhatsApp"].map(h=><th key={h} className="px-4 py-3 font-semibold">{h}</th>)}</tr></thead>
         <tbody className="divide-y divide-slate-50">
-          {linhasPJ.map(l=>{ const venc=l.saldo>0&&l.venc&&l.venc<hojeStr(); return <tr key={l.id} className="hover:bg-slate-50/70">
+          {linhasPJTodos.map(l=>{ const venc=l.saldo>0&&l.venc&&l.venc<hojeStr(); return <tr key={l.id} className={cx("hover:bg-slate-50/70", l.fora&&"opacity-50")}>
+            <td className="px-4 py-3"><label className="flex items-center gap-1.5 text-[11px] text-slate-500 whitespace-nowrap"><input type="checkbox" checked={!l.fora} onChange={e=>pjMarcarFora(l.id,ymIni,!e.target.checked)} aria-label={"Na folha "+l.nome}/>{l.fora?"fora (pago fora do sistema)":""}</label></td>
             <td className="px-4 py-3"><div className="flex items-center gap-2"><Avatar name={l.nome} tone="slate" size="w-7 h-7"/><div><div className="font-semibold text-slate-800">{l.nome}</div><div className="text-[11px] text-slate-400 font-mono">{l.cnpj||"—"}</div>{l.semValor&&<div className="text-[11px] text-amber-600">defina o valor no cadastro</div>}</div></div></td>
             <td className="px-4 py-3 text-slate-600">{l.servico}</td>
             <td className="px-4 py-3 text-slate-600">{l.unidade}</td>
@@ -6402,11 +6412,11 @@ function Financeiro() {
             <td className="px-4 py-3 font-mono text-xs text-slate-500">{l.pix||"—"}</td>
             <td className="px-4 py-3"><Btn size="sm" variant="soft" icon={I.copy} onClick={()=>copiarUm(whatsPJ(l))}>Copiar</Btn></td>
           </tr>; })}
-          {linhasPJ.length===0 && <tr><td colSpan="9" className="px-4 py-8 text-center text-slate-400">Nenhum prestador PJ ativo neste período/casa. Cadastre em “Prestadores PJ”.</td></tr>}
+          {linhasPJTodos.length===0 && <tr><td colSpan="10" className="px-4 py-8 text-center text-slate-400">Nenhum prestador PJ ativo neste período/casa. Cadastre em “Prestadores PJ”.</td></tr>}
         </tbody>
-        {linhasPJ.length>0 && <tfoot><tr className="border-t-2 border-slate-100 bg-slate-50/60"><td className="px-4 py-3 font-bold" colSpan="4">Total</td><td className="px-4 py-3 font-extrabold text-sky-700 tabular-nums">{fmtBRL(pjTotal)}</td><td className="px-4 py-3 font-bold text-emerald-600 tabular-nums">{fmtBRL(pjPago)}</td><td colSpan="3"/></tr></tfoot>}
+        {linhasPJ.length>0 && <tfoot><tr className="border-t-2 border-slate-100 bg-slate-50/60"><td className="px-4 py-3 font-bold" colSpan="5">Total{linhasPJTodos.length>linhasPJ.length && <span className="font-normal text-xs text-slate-400"> (sem {linhasPJTodos.length-linhasPJ.length} fora da folha)</span>}</td><td className="px-4 py-3 font-extrabold text-sky-700 tabular-nums">{fmtBRL(pjTotal)}</td><td className="px-4 py-3 font-bold text-emerald-600 tabular-nums">{fmtBRL(pjPago)}</td><td colSpan="3"/></tr></tfoot>}
       </table></div></Card>
-      <p className="text-xs text-slate-400 mt-3">Valor mensal do contrato × meses de vigência no período. Registre os pagamentos (inclusive parciais) em <b>Pagamentos → Prestadores PJ</b>.</p>
+      <p className="text-xs text-slate-400 mt-3">Valor mensal do contrato × meses de vigência no período. Registre os pagamentos (inclusive parciais) em <b>Pagamentos → Prestadores PJ</b>. Desmarque <b>Na folha</b> para tirar um PJ que ainda é pago fora do sistema: ele sai da folha, das Contas do mês e do CMO a partir deste mês (marque de novo para voltar).</p>
     </> : (aba==="clt"||aba==="fixo") ? <>
       <div className="grid sm:grid-cols-3 gap-3 mb-4">
         <StatCard icon={I.wallet} label={aba==="fixo"?"Folha líquida Freela Fixo":"Folha líquida CLT"} value={fmtBRL(cltFolha)} tone={aba==="fixo"?"free":"brand"}/>
