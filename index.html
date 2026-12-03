@@ -982,7 +982,9 @@ function calcFolhaLinha(c, ctx){
     inssBase=Math.max(0, Math.round((salario+extrasVal+notVal+dsrReflexo+reposicao-descLeg)*100)/100);
     inss=inssDe(inssBase); descontos+=inss;
   } else {
-    reposicao=combinado>0 ? Math.max(0, Math.round((combinado-recebido)*100)/100) : 0;
+    // combinado com a Diretoria = LÍQUIDO: a reposição também cobre o desconto de 6% do VT (como no CLT+);
+    // faltas e atrasos continuam descontando
+    reposicao=combinado>0 ? Math.max(0, Math.round((combinado+vtDesconto-recebido)*100)/100) : 0;
     if(registradoFolha){ inssBase=Math.max(0, Math.round((salario+extrasVal+notVal+dsrReflexo+reposicao-descFaltas-descDSR-descAtrasos)*100)/100); inss=inssDe(inssBase); descontos+=inss; }
   }
   // rescisão: só no mês do último dia de trabalho
@@ -3880,7 +3882,7 @@ function ColabForm({ tipo, inicial, onSalvar, onClose, vinculo }) {
         {f.origem==="convite" && !f.admissao && <div className="sm:col-span-2 p-3 rounded-xl bg-amber-50 text-amber-800 text-sm flex items-start gap-2"><Icon d={I.calendar} className="w-4 h-4 mt-0.5 shrink-0"/><span>Cadastro recebido pelo convite. <b>Defina a data de admissão</b>: a pessoa só entra na escala (e só consegue bater ponto) a partir dessa data.</span></div>}
         <Field label="Salário mensal (R$)"><Input type="number" value={f.salario||0} onChange={e=>set("salario",Number(e.target.value))} placeholder="Ex.: 2200"/></Field>
         <Field label="Salário combinado c/ Diretoria (R$)"><Input type="number" value={f.salarioCombinado||""} onChange={e=>set("salarioCombinado",Number(e.target.value)||0)} placeholder="Ex.: 3500 (opcional)"/>
-          <span className="block text-[11px] text-slate-400 mt-1 normal-case font-normal tracking-normal">Se salário + extras + gorjetas do mês não chegarem a esse valor, a folha mostra a reposição.</span></Field>
+          <span className="block text-[11px] text-slate-400 mt-1 normal-case font-normal tracking-normal">Valor LÍQUIDO que a pessoa recebe no mês (proporcional aos dias de contrato). Se salário + extras + gorjetas não chegarem a ele, a folha completa com a reposição — inclusive o desconto de 6% do VT.</span></Field>
         <EmpresaRegField f={f} setF={setF}/>
         <Field label="Vale-transporte por dia (R$)"><Input type="number" step="0.01" min="0" value={f.vtDia??""} onChange={e=>{ const v=e.target.value===""?"":Number(e.target.value); setF(p=>({...p, vtDia:v})); }} placeholder="Ex.: 10,60 (ida e volta)" aria-label="Vale-transporte por dia"/>
           <PreviaVT p={f}/></Field>
