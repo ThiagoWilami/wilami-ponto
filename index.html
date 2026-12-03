@@ -2110,8 +2110,9 @@ const CMO_REGIMES={ simples:"Simples Nacional (INSS patronal dentro do DAS)", pr
 function cmoCfgDe(cfg){ const c={...CMO_PADRAO, ...(cfg||{})}; const n=(v,d)=>{ const x=Number(v); return isNaN(x)?d:x; };
   return { ...c, fgts:n(c.fgts,8), inss:n(c.inss,20), rat:n(c.rat,2), terceiros:n(c.terceiros,5.8), patronal: c.regime==="presumido" ? n(c.inss,20)+n(c.rat,2)+n(c.terceiros,5.8) : 0 }; }
 // custo de um CLT registrado no mês a partir da remuneração: provisões de 13º e férias + 1/3 e encargos sobre tudo
-function cmoEncargos(rem, cfg){ const r2=(x)=>Math.round((Number(x)||0)*100)/100; rem=Math.max(0,Number(rem)||0);
-  const d13=rem/12, fer=rem/12, ter=fer/3, base=rem+d13+fer+ter; const fgts=base*cfg.fgts/100, inss=base*cfg.patronal/100, multa=cfg.multaFGTS?fgts*0.4:0;
+// salBase (opcional): 13º e férias calculados sobre o SALÁRIO DE CARTEIRA (como a contabilidade paga), 1/12 por mês trabalhado
+function cmoEncargos(rem, cfg, salBase){ const r2=(x)=>Math.round((Number(x)||0)*100)/100; rem=Math.max(0,Number(rem)||0);
+  const b13=salBase!=null?Math.max(0,Number(salBase)||0):rem; const d13=b13/12, fer=b13/12, ter=fer/3, base=rem+d13+fer+ter; const fgts=base*cfg.fgts/100, inss=base*cfg.patronal/100, multa=cfg.multaFGTS?fgts*0.4:0;
   return { rem:r2(rem), d13:r2(d13), ferias:r2(fer+ter), fgts:r2(fgts), inss:r2(inss), multa:r2(multa), encargos:r2(d13+fer+ter+fgts+inss+multa) }; }
 // Custo do CLT/Freela Fixo para a empresa no mês (mesma conta do CMO): CLT+ = remuneração + 13º/férias/1/3 + FGTS/INSS + VT (sem os 6%);
 // CLT sem registro da contabilidade e Freela Fixo = remuneração + VT.
@@ -2133,7 +2134,8 @@ function decimoTerceiroDe(c, ym){ try{
 function custoEmpresaDe(c, l, cfg, envContab){ const r2=(x)=>Math.round((Number(x)||0)*100)/100;
   const rem=r2(l.salario+(l.extrasVal||0)+(l.notVal||0)+(l.dsrReflexo||0)+(l.reposicao||0)-(l.descFaltas||0)-(l.descDSR||0)-(l.descAtrasos||0));
   const sr=c.vinculo==="fixo"||!ehCltMais(c,envContab); const vtBruto=r2(l.vtLiquido!=null?l.vtLiquido:l.vt||0); const vt=r2(Math.max(0,vtBruto-(sr?0:(l.vtDesconto||0))));
-  const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg);
+  const avoMes=(l.diasContrato==null||l.diasContrato>=15)?1:0;   // mês com 15 dias ou mais de contrato conta 1/12
+  const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg,(Number(c.salario)||0)*avoMes);
   return {...e, rem, vt, vtDesc:sr?0:r2(l.vtDesconto||0), semReg:sr, total:r2(e.rem+e.encargos+vt)}; }
 // Conta de UMA pessoa no CMO: líquido → bruto → encargos → custo total (para a Diretoria entender)
 function ContaCMO({x,cfg}){ const r2=(v)=>Math.round((Number(v)||0)*100)/100;
@@ -2143,8 +2145,9 @@ function ContaCMO({x,cfg}){ const r2=(v)=>Math.round((Number(v)||0)*100)/100;
   return <div className="grid md:grid-cols-3 gap-4 text-xs">
     <div><div className="font-bold text-slate-700 mb-1">1. Quanto pagar à pessoa</div>
       {L("Líquido (salário)",x.liq||0,"text-emerald-800")}
+      {x.pag13>0 && L("+ "+x.pag13Txt,x.pag13,"text-emerald-800","pago neste mês (sem descontos na 1ª parcela)")}
       {x.vtPessoa>0 && L("Vale-transporte do mês",x.vtPessoa)}
-      <div className="border-t border-slate-200 mt-1 pt-1">{L("Total a pagar à pessoa",r2((x.liq||0)+(x.vtPessoa||0)),"font-bold text-slate-900")}</div>
+      <div className="border-t border-slate-200 mt-1 pt-1">{L("Total a pagar à pessoa",r2((x.liq||0)+(x.pag13||0)+(x.vtPessoa||0)),"font-bold text-slate-900")}</div>
       {x.grat>0 && <div className="text-[10px] text-slate-500 mt-1">Inclui gratificação de {fmtBRL(x.grat)} para chegar ao combinado de {fmtBRL(x.combinado)}.</div>}</div>
     <div><div className="font-bold text-slate-700 mb-1">2. Remuneração bruta (folha)</div>
       {L("Líquido",x.liq||0)}
@@ -2154,7 +2157,7 @@ function ContaCMO({x,cfg}){ const r2=(v)=>Math.round((Number(v)||0)*100)/100;
       <div className="border-t border-slate-200 mt-1 pt-1">{L("= Remuneração bruta",x.rem,"font-bold text-slate-900")}</div></div>
     <div><div className="font-bold text-slate-700 mb-1">3. Custo para a empresa</div>
       {L("Remuneração bruta",x.rem)}
-      {x.d13>0 && L("+ 13º (1/12 do mês)",x.d13,"","reserva: paga em novembro/dezembro")}
+      {x.d13>0 && L("+ 13º (1/12 do mês)",x.d13,"","reserva do mês: salário de carteira ÷ 12 (o 13º pago em nov/dez sai dessa reserva)")}
       {x.ferias>0 && L("+ Férias + 1/3 (1/12 do mês)",x.ferias,"","reserva: paga nas férias")}
       {x.fgts>0 && L("+ FGTS "+cfg.fgts+"%",x.fgts,"","depósito mensal na conta FGTS")}
       {x.inss>0 && L("+ INSS patronal",x.inss)}
@@ -2185,7 +2188,7 @@ function CMOPage(){
       .filter(c=>!((c.fimContrato && c.fimContrato<ini) || (c.admissao && c.admissao>fim) || (c.demissao&&c.demissao.data&&c.demissao.data<ini)))
       .forEach(c=>{
         if(c.vinculo==="confianca"){ if(c.sigiloso && !podeSigilo) return; const pc=previstoConf(c,ini,fim); const rem=r2(pc.salario); if(rem<=0) return;
-          const sr=ehSemReg(c); const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg);
+          const sr=ehSemReg(c); const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg,pc.dias>=15?(Number(c.salario)||0):0);
           out.push({k:"conf-"+c.id, c, tipo:"conf", rot:sr?"Gerência":"Gerência CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:true, ...e, vt:0, total:r2(e.rem+e.encargos), liq:rem, vtPessoa:0, inssEmp:0, vtDescEmp:0, obs:pc.dias<30?pc.dias+"/30 dias":""}); return; }
         const l=calcFolhaLinha(c,ctx); const fixo=c.vinculo==="fixo";
         const ce=custoEmpresaDe(c,l,cfg,envContab); const rem=ce.rem, vt=ce.vt, sr=ce.semReg;
@@ -2193,7 +2196,8 @@ function CMOPage(){
         const e=ce;
         const obs=[l.porDia?l.porDia.dias+" dia(s) trabalhado(s)":l.diasContrato<30?l.diasContrato+"/30 dias":"", c.demissao&&c.demissao.data&&nd(c.demissao.data)?"saiu "+fmtDataBR(c.demissao.data):"", (l.extrasVal||0)>0?"extras "+fmtBRL(l.extrasVal):"", (l.descFaltas||0)>0?"faltas −"+fmtBRL(l.descFaltas):"", l.modoContab&&l.faltasQtd?l.faltasQtd+" falta(s): combinado "+fmtBRL(l.combinado):""].filter(Boolean).join(" · ");
         const vtPessoa=r2(l.vtLiquido!=null?l.vtLiquido:(l.vt||0));
-        out.push({k:(fixo?"fixo-":"clt-")+c.id, c, tipo:fixo?"fixo":"clt", rot:fixo?"Freela Fixo":sr?"CLT":"CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:!fixo, ...e, vt, vtDesc:ce.vtDesc, total:ce.total, obs, liq:r2(l.liquido), vtPessoa, inssEmp:r2(l.inss||0), vtDescEmp:r2(l.vtDesconto||0), grat:r2(l.reposicao||0), combinado:l.combinado||0}); });
+        const d13p=decimoTerceiroDe(c, ym);   // 13º pago neste mês (1ª parcela em novembro, 2ª em dezembro) — entra no "a pagar", não no custo (já está na reserva de 1/12)
+        out.push({k:(fixo?"fixo-":"clt-")+c.id, c, tipo:fixo?"fixo":"clt", rot:fixo?"Freela Fixo":sr?"CLT":"CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:!fixo, ...e, vt, vtDesc:ce.vtDesc, total:ce.total, obs, liq:r2(l.liquido), vtPessoa, pag13:d13p?d13p.valor:0, pag13Txt:d13p?(d13p.parcela+"ª parcela do 13º"):"", inssEmp:r2(l.inss||0), vtDescEmp:r2(l.vtDesconto||0), grat:r2(l.reposicao||0), combinado:l.combinado||0}); });
     (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && naCasa(pj.unidade)).forEach(pj=>{ const pv=pjValorNoPeriodo(pj,ini,fim); const v=r2(pv.total); if(v<=0) return; const d=pv.det.find(x=>!x.cheio);
       out.push({k:"pj-"+pj.id, tipo:"pj", rot:"PJ", nome:pj.nome, cargo:pj.servico||"Prestação de serviço", casa:casaDe(pj.unidade), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, liq:v, vtPessoa:0, inssEmp:0, vtDescEmp:0, obs:d?d.dias+" dia(s) do mês":""}); });
     if(cfg.freelas) (freelasComPagamentos||[]).forEach(f=>{ const js=(f.jornadasHist||[]).filter(j=>nd(j.data) && naCasa(j.unidade)); if(!js.length) return; const v=r2(js.reduce((s,j)=>s+(Number(j.valor)||0),0)); if(v<=0) return;
@@ -2213,15 +2217,15 @@ function CMOPage(){
   const regTxt=cfg.regime==="presumido"?`INSS patronal ${(cfg.patronal).toLocaleString("pt-BR")}% (${cfg.inss}% + RAT ${cfg.rat}% + terceiros ${cfg.terceiros}%)`:"Simples Nacional: INSS patronal no DAS (0% na folha)";
   const explic=`CLT+ (registro da contabilidade e contrato assinado): remuneração do mês (salário proporcional + extras, noturno e DSR − faltas) + 13º (1/12) + férias (1/12) + 1/3 de férias + FGTS ${cfg.fgts}%${cfg.patronal?" + INSS patronal "+cfg.patronal.toLocaleString("pt-BR")+"%":""} sobre tudo${cfg.multaFGTS?" + provisão da multa de 40% do FGTS":""} + VT (já sem os 6% descontados do colaborador). CLT sem o registro da contabilidade e Freela Fixo: só salário/dias + VT. PJ: valor do contrato no mês. Freelancers: diárias lançadas no mês.`;
   // ---- exportar ----
-  const colsX=[["Colaborador","nome"],["Vínculo","rot"],["Cargo","cargo"],["Casa","casa"],["Registro","reg"],["Líquido a pagar","liq"],["VT à pessoa","vtPessoa"],["INSS do empregado","inssEmp"],["Remuneração (bruto)","rem"],["13º (1/12)","d13"],["Férias + 1/3","ferias"],["FGTS","fgts"],["INSS patronal","inss"],["Prov. multa FGTS","multa"],["VT (empresa)","vt"],["Custo total","total"],["Observação","obs"]];
+  const colsX=[["Colaborador","nome"],["Vínculo","rot"],["Cargo","cargo"],["Casa","casa"],["Registro","reg"],["Líquido salário","liq"],["13º pago no mês","pag13"],["VT à pessoa","vtPessoa"],["INSS do empregado","inssEmp"],["Remuneração (bruto)","rem"],["13º (1/12)","d13"],["Férias + 1/3","ferias"],["FGTS","fgts"],["INSS patronal","inss"],["Prov. multa FGTS","multa"],["VT (empresa)","vt"],["Custo total","total"],["Observação","obs"]];
   const exportarExcel=async()=>{ if(!linhas.length){ toast("Nada no mês"); return; } if(!window.ExcelJS){ toast("Biblioteca Excel não carregada — tente de novo"); return; }
     const wb=new ExcelJS.Workbook(); const ws=wb.addWorksheet("CMO "+ym); ws.addRow(["CMO — Custo de Mão de Obra · "+fmtCompetencia(ym)+" · "+uNome]).font={bold:true,size:13}; ws.addRow([regTxt]); ws.addRow([]);
     const h=ws.addRow(colsX.map(c=>c[0])); h.font={bold:true}; h.eachCell(c=>{ c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFE8F1E6"}}; });
     linhas.forEach(x=>ws.addRow(colsX.map(([,k])=>k==="reg"?(x.tipo==="clt"||x.tipo==="conf"?(x.semReg?"CLT (sem encargos)":"CLT+ (com encargos)"):"—"):x[k]??"")));
-    const t=ws.addRow(["TOTAL","","","","",soma(linhas,"liq"),soma(linhas,"vtPessoa"),soma(linhas,"inssEmp"),totRem,soma(linhas,"d13"),soma(linhas,"ferias"),soma(linhas,"fgts"),soma(linhas,"inss"),soma(linhas,"multa"),totVT,tot,fat?"Faturamento "+fmtBRL(fat)+" · CMO "+pct(tot):""]); t.font={bold:true};
-    for(let i=6;i<=16;i++) ws.getColumn(i).numFmt='"R$" #,##0.00'; ws.columns.forEach((c,i)=>{ c.width=i===0?30:i===16?40:i<5?16:14; });
-    ws.addRow([]); ws.addRow(["Resumo por vínculo"]).font={bold:true}; GRUPOS.forEach(([k,l])=>{ if(porTipo[k]) ws.addRow([l,"","","","","","","","","","","","","","",porTipo[k]]); });
-    if(porCasa.length){ ws.addRow([]); ws.addRow(["Resumo por casa"]).font={bold:true}; [...porCasa,...(semCasa?[semCasa]:[])].forEach(c=>ws.addRow([c.nome,c.n+" pessoa(s)","","","","","","","","","","","","","",c.total])); }
+    const t=ws.addRow(["TOTAL","","","","",soma(linhas,"liq"),soma(linhas,"pag13"),soma(linhas,"vtPessoa"),soma(linhas,"inssEmp"),totRem,soma(linhas,"d13"),soma(linhas,"ferias"),soma(linhas,"fgts"),soma(linhas,"inss"),soma(linhas,"multa"),totVT,tot,fat?"Faturamento "+fmtBRL(fat)+" · CMO "+pct(tot):""]); t.font={bold:true};
+    for(let i=6;i<=17;i++) ws.getColumn(i).numFmt='"R$" #,##0.00'; ws.columns.forEach((c,i)=>{ c.width=i===0?30:i===17?40:i<5?16:14; });
+    ws.addRow([]); ws.addRow(["Resumo por vínculo"]).font={bold:true}; GRUPOS.forEach(([k,l])=>{ if(porTipo[k]) ws.addRow([l,"","","","","","","","","","","","","","","",porTipo[k]]); });
+    if(porCasa.length){ ws.addRow([]); ws.addRow(["Resumo por casa"]).font={bold:true}; [...porCasa,...(semCasa?[semCasa]:[])].forEach(c=>ws.addRow([c.nome,c.n+" pessoa(s)","","","","","","","","","","","","","","",c.total])); }
     ws.addRow([]); ws.addRow([explic]);
     const buf=await wb.xlsx.writeBuffer(); baixarBlob(new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),"CMO "+ym+" - "+uNome+".xlsx"); toast("Excel do CMO gerado"); };
   const exportarPdf=async()=>{ if(!linhas.length){ toast("Nada no mês"); return; }
@@ -2246,7 +2250,7 @@ function CMOPage(){
       GRUPOS.forEach(([k,l])=>{ const ls=linhas.filter(x=>x.tipo===k); if(!ls.length) return; if(yy<90) nova(); txt(l.toUpperCase(),M,yy,{bold:true,size:8.5,cor:C.esc}); yy-=12; cabec();
         ls.forEach(x=>{ if(yy<40){ nova(); cabec(); } txt(x.nome.slice(0,34),M+4,yy,{bold:true,size:7.5}); txt((x.rot+" · "+x.casa).slice(0,40),M+170,yy,{size:7,cor:C.cinza});
           [x.rem,x.d13,x.ferias,x.fgts,x.inss,x.multa,x.vt].forEach((v,i)=>dir(v?fmtBRL(v):"-",XR[3+i],yy,{size:7.5})); dir(fmtBRL(x.total),W-M-4,yy,{bold:true,size:7.5});
-          { yy-=8.5; txt(("Líquido a pagar "+fmtBRL(x.liq||0)+(x.vtPessoa?" + VT "+fmtBRL(x.vtPessoa)+" = "+fmtBRL(r2((x.liq||0)+x.vtPessoa)):"")+(x.inssEmp?" · INSS do empregado "+fmtBRL(x.inssEmp):"")+(x.obs?" · "+x.obs:"")).slice(0,170),M+12,yy,{size:6.3,cor:C.esc}); } pg.drawLine({start:{x:M,y:yy-3},end:{x:W-M,y:yy-3},thickness:0.3,color:C.linha}); yy-=11; });
+          { yy-=8.5; txt(("Líquido a pagar "+fmtBRL(x.liq||0)+(x.pag13?" + "+x.pag13Txt+" "+fmtBRL(x.pag13):"")+(x.vtPessoa?" + VT "+fmtBRL(x.vtPessoa)+" = "+fmtBRL(r2((x.liq||0)+(x.pag13||0)+x.vtPessoa)):"")+(x.inssEmp?" · INSS do empregado "+fmtBRL(x.inssEmp):"")+(x.obs?" · "+x.obs:"")).slice(0,170),M+12,yy,{size:6.3,cor:C.esc}); } pg.drawLine({start:{x:M,y:yy-3},end:{x:W-M,y:yy-3},thickness:0.3,color:C.linha}); yy-=11; });
         if(yy<40) nova(); dir("Subtotal "+l+": "+fmtBRL(porTipo[k]),W-M-4,yy,{bold:true,size:8}); yy-=16; });
       if(yy<70) nova(); pg.drawRectangle({x:M,y:yy-8,width:W-2*M,height:20,color:C.esc}); txt("TOTAL",M+6,yy-1,{bold:true,size:9,cor:C.branco});
       [totRem,soma(linhas,"d13"),soma(linhas,"ferias"),soma(linhas,"fgts"),soma(linhas,"inss"),soma(linhas,"multa"),totVT].forEach((v,i)=>dir(fmtBRL(v),XR[3+i],yy-1,{bold:true,size:7.5,cor:C.branco})); dir(fmtBRL(tot),W-M-4,yy-1,{bold:true,size:9,cor:C.branco}); yy-=24;
@@ -2298,7 +2302,7 @@ function CMOPage(){
           <div><b>Remuneração (bruto)</b> — líquido + descontos do colaborador: INSS do empregado (retido e recolhido ao governo) e 6% do VT. É o valor da folha da contabilidade (base do INSS/FGTS).</div>
           <div><b>Gratificação</b> (CLT+ com combinado) — complemento para o líquido chegar ao valor combinado com a Diretoria; faz parte do bruto.</div></div>
         <div className="space-y-1.5">
-          <div><b>13º (1/12) e Férias + 1/3</b> — não é pago agora: é a reserva do mês. A cada mês trabalhado a pessoa ganha 1/12 de 13º e 1/12 de férias (+ 1/3), pagos em dezembro e nas férias.</div>
+          <div><b>13º (1/12) e Férias + 1/3</b> — reserva do mês: salário de carteira ÷ 12 (a cada mês com 15 dias ou mais a pessoa ganha 1/12 de 13º e 1/12 de férias + 1/3). O 13º é pago em 2 parcelas (novembro e dezembro) e aparece no <b>Líquido a pagar</b> desses meses; no custo ele já está na reserva, por isso não soma de novo.</div>
           <div><b>FGTS {cfg.fgts}%</b> — depositado pela empresa todo mês na conta FGTS do colaborador (sobre o bruto, o 13º e as férias).</div>
           <div><b>INSS patronal</b> — {cfg.patronal?cfg.patronal.toLocaleString("pt-BR")+"% pago pela empresa sobre a folha (Lucro Presumido/Real).":"no Simples Nacional já está dentro do DAS, por isso fica zerado aqui."}</div>
           <div><b>VT</b> — o que a empresa gasta de vale-transporte (já sem os 6% descontados do colaborador).</div>
@@ -2312,12 +2316,12 @@ function CMOPage(){
           <td className="px-3 py-2"><div className="font-semibold text-slate-800">{x.nome}</div><div className="text-[11px] text-slate-400">{[x.cargo,x.casa,x.obs].filter(Boolean).join(" · ")}</div></td>
           <td className="px-3 py-2 whitespace-nowrap"><Badge tone={x.tipo==="clt"||x.tipo==="conf"?(x.semReg?"slate":"green"):x.tipo==="fixo"?"free":x.tipo==="pj"?"blue":"slate"}>{x.rot}</Badge>
             {x.podeReg && <button onClick={(e)=>{ e.stopPropagation(); togReg(x.c); }} className="block text-[11px] text-brand-700 hover:underline mt-1" aria-label={"Registro "+x.nome}>{x.semReg?"marcar CLT+":"tirar CLT+"}</button>}</td>
-          <td className={cx(td,"bg-emerald-50/60")} aria-label={"Líquido "+x.nome}><div className="font-bold text-emerald-800">{fmtBRL(x.liq||0)}</div>{x.vtPessoa>0 && <div className="text-[10px] text-slate-500">+ VT {fmtBRL(x.vtPessoa)} = <b>{fmtBRL(r2((x.liq||0)+x.vtPessoa))}</b></div>}</td>
+          <td className={cx(td,"bg-emerald-50/60")} aria-label={"Líquido "+x.nome}><div className="font-bold text-emerald-800">{fmtBRL(r2((x.liq||0)+(x.pag13||0)))}</div>{x.pag13>0 && <div className="text-[10px] text-emerald-700">salário {fmtBRL(x.liq||0)} + {x.pag13Txt} {fmtBRL(x.pag13)}</div>}{x.vtPessoa>0 && <div className="text-[10px] text-slate-500">+ VT {fmtBRL(x.vtPessoa)} = <b>{fmtBRL(r2((x.liq||0)+(x.pag13||0)+x.vtPessoa))}</b></div>}</td>
           <td className={td}>{fmtBRL(x.rem)}</td><td className={td}>{x.d13?fmtBRL(x.d13):"—"}</td><td className={td}>{x.ferias?fmtBRL(x.ferias):"—"}</td><td className={td}>{x.fgts?fmtBRL(x.fgts):"—"}</td><td className={td}>{x.inss?fmtBRL(x.inss):"—"}</td>{cfg.multaFGTS&&<td className={td}>{x.multa?fmtBRL(x.multa):"—"}</td>}<td className={td}>{x.vt?fmtBRL(x.vt):"—"}</td>
           <td className={cx(td,"font-bold text-slate-900")} aria-label={"Custo "+x.nome}>{fmtBRL(x.total)}</td></tr>,
           abertoCmo===x.k && <tr key={x.k+"-c"} className="bg-slate-50"><td colSpan={12} className="px-4 py-3" aria-label={"Conta CMO "+x.nome}><ContaCMO x={x} cfg={cfg}/></td></tr>])}
           {!vis.length && <tr><td colSpan={12} className="px-3 py-8 text-center text-slate-400">Ninguém com custo neste mês.</td></tr>}</tbody>
-        {vis.length>0 && <tfoot className="bg-slate-50 font-bold text-slate-800"><tr><td className="px-3 py-2" colSpan={2}>Total {filtro==="todos"?"":"("+vis.length+")"}</td><td className={cx(td,"text-emerald-800")} aria-label="Total líquido">{fmtBRL(soma(vis,"liq"))}<div className="text-[10px] font-normal text-slate-500">+ VT {fmtBRL(soma(vis,"vtPessoa"))}</div></td><td className={td}>{fmtBRL(soma(vis,"rem"))}</td><td className={td}>{fmtBRL(soma(vis,"d13"))}</td><td className={td}>{fmtBRL(soma(vis,"ferias"))}</td><td className={td}>{fmtBRL(soma(vis,"fgts"))}</td><td className={td}>{fmtBRL(soma(vis,"inss"))}</td>{cfg.multaFGTS&&<td className={td}>{fmtBRL(soma(vis,"multa"))}</td>}<td className={td}>{fmtBRL(soma(vis,"vt"))}</td><td className={td} aria-label="Total CMO">{fmtBRL(soma(vis,"total"))}</td></tr></tfoot>}
+        {vis.length>0 && <tfoot className="bg-slate-50 font-bold text-slate-800"><tr><td className="px-3 py-2" colSpan={2}>Total {filtro==="todos"?"":"("+vis.length+")"}</td><td className={cx(td,"text-emerald-800")} aria-label="Total líquido">{fmtBRL(r2(soma(vis,"liq")+soma(vis,"pag13")))}<div className="text-[10px] font-normal text-slate-500">+ VT {fmtBRL(soma(vis,"vtPessoa"))}</div></td><td className={td}>{fmtBRL(soma(vis,"rem"))}</td><td className={td}>{fmtBRL(soma(vis,"d13"))}</td><td className={td}>{fmtBRL(soma(vis,"ferias"))}</td><td className={td}>{fmtBRL(soma(vis,"fgts"))}</td><td className={td}>{fmtBRL(soma(vis,"inss"))}</td>{cfg.multaFGTS&&<td className={td}>{fmtBRL(soma(vis,"multa"))}</td>}<td className={td}>{fmtBRL(soma(vis,"vt"))}</td><td className={td} aria-label="Total CMO">{fmtBRL(soma(vis,"total"))}</td></tr></tfoot>}
       </table></RolagemX></Card>
     <p className="text-[11px] text-slate-500 mt-3">{explic} Gorjetas não entram (são repassadas dos clientes). Rescisões pagas no mês saem das provisões de 13º e férias já diluídas. Marque <b>CLT+</b> quem já tem o registro feito pela contabilidade e o contrato assinado (aqui ou em Colaboradores) — só esses entram com encargos.</p>
   </div>; }
