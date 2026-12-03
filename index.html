@@ -913,13 +913,19 @@ function calcFolhaLinha(c, ctx){
   const nFaltas=faltaDatas.length;
   const semanasFalta=new Set(faltaDatas.map(d=>{ const [y,m,dd]=d.split("-").map(Number); return ymd(segDaSemana(new Date(y,m-1,dd))); }));
   const nDSR=porDia ? 0 : semanasFalta.size;                      // política escolhida: perde 1 DSR por semana com falta
-  const descFaltas=porDia?porDia.descFaltas:nFaltas*vDia, descDSR=porDia?0:nDSR*vDia;   // por dia: 1 diária por falta (sem DSR)
+  let descFaltas=porDia?porDia.descFaltas:nFaltas*vDia, descDSR=porDia?0:nDSR*vDia;   // por dia: 1 diária por falta (sem DSR)
   const combinadoMes=Number(c.salarioCombinado||0);
   // CLT+ com salário combinado: folha no padrão da contabilidade — atrasos do ponto descontados, INSS do empregado
   // e gratificação = o que faltar para o líquido chegar ao combinado (não abaixa extras: se passar, recebe mais).
-  const modoContab = !porDia && combinadoMes>0 && ehCltMais(c, CLT_MAIS_ENV.v);
+  // CLT+ (registrado pela contabilidade): INSS do empregado descontado na folha, como no holerite.
+  const registradoFolha = !porDia && c.vinculo!=="fixo" && ehCltMais(c, CLT_MAIS_ENV.v);
+  const modoContab = registradoFolha && combinadoMes>0;
+  // CLT+ com combinado: a falta não vira rubrica — o combinado do mês cai 1/30 por falta (como a contabilidade fecha)
+  const combinadoFaltas = modoContab ? Math.floor(combinadoMes*Math.max(0,30-nFaltas)/30*100+1e-6)/100 : 0;
+  const descFaltasCombinado = modoContab ? Math.round((combinadoMes-combinadoFaltas)*100)/100 : 0;
+  if(modoContab){ descFaltas=0; descDSR=0; }
   let atrasosPonto=[];
-  if(modoContab && fc.escala){ const tem=new Set(atrasosD.map(x=>x.data)); atrasosPonto=atrasosPontoDe(c, dias.filter(d=>!naData||naData(d.data)), fc.escala, fc.escalaOv).filter(a=>!tem.has(a.data)); }
+  if(registradoFolha && fc.escala){ const tem=new Set(atrasosD.map(x=>x.data)); atrasosPonto=atrasosPontoDe(c, dias.filter(d=>!naData||naData(d.data)), fc.escala, fc.escalaOv).filter(a=>!tem.has(a.data)); }
   const atrasosPontoMin=atrasosPonto.reduce((s,a)=>s+a.min,0);
   const descAtrasos=porDia ? 0 : atrasosD.reduce((s,x)=>s+vHora*(Number(x.horas)||0),0) + Math.round(Math.round(atrasosPontoMin/60*100)/100*vHora*100)/100;   // horas com 2 casas, como a contabilidade
   // Vale Transporte
@@ -951,7 +957,7 @@ function calcFolhaLinha(c, ctx){
     vtDia = vt>0 ? vt/(diasEscalados||22) : 0;
   }
   const vtLiquido = vtDiaCad>0 ? Math.round(Math.max(0,vt-vtFaltasValor)*100)/100 : vt;   // VT a pagar no mês
-  const vtDesconto = (vtLiquido>0 && !porDia && !modoContab) ? Math.min(salario*0.06, vtLiquido) : 0;   // CLT+ combinado: a contabilidade fecha o líquido sem o 6%   // 6% é desconto legal da CLT: não vale para quem não é registrado
+  const vtDesconto = (vtLiquido>0 && !porDia) ? Math.round(Math.min(salario*0.06, vtLiquido)*100)/100 : 0;   // 6% sobre os dias normais (CLT+ combinado: a gratificação cobre o 6%, como a contabilidade)   // 6% é desconto legal da CLT: não vale para quem não é registrado
   if(!(vtDiaCad>0)) descVTFaltas = vt>0 ? Math.min(Math.max(0,vt-vtDesconto), nFaltas*vtDia) : 0;
   // VT das faltas do mês anterior maior que o VT deste mês (ex.: rescisão com poucos dias): o que sobra sai do salário
   let vtFaltasExced=0; if(vtDiaCad>0 && vtFaltasAnt>0){ vtFaltasExced=Math.round(Math.max(0, vtFaltasAnt*vtDia - vtFaltasValor)*100)/100; descVTFaltas=vtFaltasExced; }
@@ -960,22 +966,25 @@ function calcFolhaLinha(c, ctx){
   const gorjeta=Number(gorjetasCLT[c.id+"|"+ymRef]||0);
   // o combinado também é proporcional aos dias de contrato no mês (quem entra no dia 27 não tem garantia do mês inteiro)
   // CLT+ (padrão contabilidade): o combinado é LÍQUIDO e vale cheio no mês da admissão; faltas reduzem o combinado.
-  const combinado=porDia ? 0 : modoContab ? Math.max(0, Math.round((combinadoMes-descFaltas-descDSR)*100)/100) : (combinadoMes>0 && diasContrato<30) ? Math.round(combinadoMes*diasContrato/30*100)/100 : combinadoMes;
+  const combinado=porDia ? 0 : modoContab ? combinadoFaltas : (combinadoMes>0 && diasContrato<30) ? Math.round(combinadoMes*diasContrato/30*100)/100 : combinadoMes;
   const recebido=salario+extrasVal+notVal+dsrReflexo+gorjeta;
   let reposicao=0, inss=0, inssBase=0;
   if(modoContab){
     const descLeg=descFaltas+descDSR+descAtrasos;   // rubricas de desconto que reduzem a base do INSS
-    const baseAlvo=baseParaLiquido(combinado);
+    const baseAlvo=baseParaLiquido(combinado+vtDesconto);   // líquido = combinado depois do INSS e do VT 6%
     reposicao=Math.max(0, Math.round((baseAlvo+descLeg-recebido)*100)/100);
     inssBase=Math.max(0, Math.round((salario+extrasVal+notVal+dsrReflexo+reposicao-descLeg)*100)/100);
     inss=inssDe(inssBase); descontos+=inss;
-  } else reposicao=combinado>0 ? Math.max(0, Math.round((combinado-recebido)*100)/100) : 0;
+  } else {
+    reposicao=combinado>0 ? Math.max(0, Math.round((combinado-recebido)*100)/100) : 0;
+    if(registradoFolha){ inssBase=Math.max(0, Math.round((salario+extrasVal+notVal+dsrReflexo+reposicao-descFaltas-descDSR-descAtrasos)*100)/100); inss=inssDe(inssBase); descontos+=inss; }
+  }
   // rescisão: só no mês do último dia de trabalho
   const rescisao = (c.demissao && c.demissao.data && (!fc.ini||c.demissao.data>=fc.ini) && (!fc.fim||c.demissao.data<=fc.fim)) ? calcRescisao(c, salarioMes) : null;
   let liquido=salario+extrasVal+notVal+dsrReflexo+reposicao-descontos+(rescisao?rescisao.total:0);
   if(rescisao && liquido<0){ // desconto do aviso não cumprido limitado ao que há a receber (não gera saldo negativo)
     const corte=Math.min(-liquido, rescisao.desc); if(corte>0){ let resta=corte; rescisao.descontos=rescisao.descontos.map(x=>{ if((x.k!=="avisodesc"&&x.k!=="art480")||resta<=0) return x; const c2=Math.min(resta,x.valor); resta-=c2; return {...x,valor:Math.round((x.valor-c2)*100)/100,ref:x.ref+" (limitado ao saldo)"}; }); rescisao.desc=Math.round((rescisao.desc-corte)*100)/100; rescisao.total=Math.round((rescisao.prov-rescisao.desc)*100)/100; liquido+=corte; } }
-  return { id:c.id, rescisao, porDia, demitidoEm:(c.demissao&&c.demissao.data)||"", nome:c.nome, foto:c.foto, pix:c.pix, escala:c.escala, salario, vHora, gorjeta, combinado, combinadoMes, recebido, reposicao, modoContab, cltMais:ehCltMais(c, CLT_MAIS_ENV.v), inss, inssBase, atrasosPonto, atrasosPontoMin, fgtsMes:modoContab?Math.floor(inssBase*0.08*100+1e-6)/100:0,
+  return { id:c.id, rescisao, porDia, demitidoEm:(c.demissao&&c.demissao.data)||"", nome:c.nome, foto:c.foto, pix:c.pix, escala:c.escala, salario, vHora, gorjeta, combinado, combinadoMes, recebido, reposicao, modoContab, registradoFolha, empresaReg:c.empresaReg||"", combinadoFaltas, descFaltasCombinado, cltMais:ehCltMais(c, CLT_MAIS_ENV.v), inss, inssBase, atrasosPonto, atrasosPontoMin, fgtsMes:registradoFolha?Math.floor(inssBase*0.08*100+1e-6)/100:0,
     extrasMin, extras100Min, extrasHoras:extrasMin+extras100Min, extrasVal, extrasEditado, notMin, notRelMin, notVal, extSemanal, extNot50Min, extNot100Min,
     he50Val, he100Val, heNotVal, dsrReflexo, diasUteis, diasDSR, dias, cpf:c.cpf||"", cargo:c.cargo||"", admissao:c.admissao||"", unidade:c.unidade, vinculo:c.vinculo||"clt",
     atrasosDatas:atrasosD.map(x=>x.data), atrasosHoras:atrasosD.reduce((s,x)=>s+(Number(x.horas)||0),0)+atrasosPontoMin/60, descAtrasos,
@@ -1519,6 +1528,9 @@ function StoreProvider({children}) {
   const cargoInfo=(nome)=> cargosDesc.find(c=>c.nome===nome) || null;     // { "clt-1": ["Minha pasta", …] }
   const [modeloContratoPJ,setModeloContratoPJ]=usePersist("modeloContratoPJ",null);   // null = modelo padrão
   const [empresaContratante,setEmpresaContratante]=usePersist("empresaContratante",{});
+  // Outros CNPJs onde há gente registrada (ex.: manobrista no CNPJ do seguro do estacionamento)
+  const [empresasExtra,setEmpresasExtra]=usePersist("empresasExtra",[]);
+  EMPRESAS_ENV.principal=empresaEfetiva(empresaContratante); EMPRESAS_ENV.extras=empresasExtra||[];
   const [envContab,setEnvContab]=usePersist("envioContabilidade",{});   // admissões enviadas à contabilidade
   CLT_MAIS_ENV.v=envContab||{};
   const [apontContab,setApontContab]=usePersist("apontamentosContab",[]);   // apontamentos da folha enviados à contabilidade
@@ -1918,7 +1930,7 @@ function StoreProvider({children}) {
     clientes,clienteAtivo,tenantAtual,criarCliente,trocarCliente,
     acesso,donos,setDonos,acessos,acessosOps,
     marca,setMarca, relFin,setRelFin, pjs:(casaRestrita!=null?pjsTodos.filter(x=>x.unidade==null||x.unidade==="todas"||_mesmaCasa(x.unidade)):pjsTodos), salvarPj,excluirPj, pagamentosPJ,addPagamentoPJ,removePagamentoPJ,
-    pastasExtra,criarPasta,removerPasta, cargosDesc,salvarCargoDesc,excluirCargoDesc,cargosLista,cargoInfo, assinaturaCfg,setAssinaturaCfg, arquivos, acessosColab, aguardandoInicio, incluirPjNaEscala, modeloContratoPJ,setModeloContratoPJ, empresaContratante,setEmpresaContratante, termoImagemCfg,setTermoImagemCfg, catalogoEntregas,setCatalogoEntregas };
+    pastasExtra,criarPasta,removerPasta, empresasExtra,setEmpresasExtra, cargosDesc,salvarCargoDesc,excluirCargoDesc,cargosLista,cargoInfo, assinaturaCfg,setAssinaturaCfg, arquivos, acessosColab, aguardandoInicio, incluirPjNaEscala, modeloContratoPJ,setModeloContratoPJ, empresaContratante,setEmpresaContratante, termoImagemCfg,setTermoImagemCfg, catalogoEntregas,setCatalogoEntregas };
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>;
 }
 const pessoaNome = (pid,tipo,clts,freelas,pjs)=> (tipo==="clt"?clts:tipo==="pj"?(pjs||[]):freelas).find(p=>String(p.id)===String(pid))?.nome || "—";
@@ -2103,15 +2115,58 @@ function cmoEncargos(rem, cfg){ const r2=(x)=>Math.round((Number(x)||0)*100)/100
   return { rem:r2(rem), d13:r2(d13), ferias:r2(fer+ter), fgts:r2(fgts), inss:r2(inss), multa:r2(multa), encargos:r2(d13+fer+ter+fgts+inss+multa) }; }
 // Custo do CLT/Freela Fixo para a empresa no mês (mesma conta do CMO): CLT+ = remuneração + 13º/férias/1/3 + FGTS/INSS + VT (sem os 6%);
 // CLT sem registro da contabilidade e Freela Fixo = remuneração + VT.
+// 13º salário do CLT+ na competência: novembro = 1ª parcela (metade, sem descontos); dezembro = 2ª parcela
+// (13º integral − 1ª parcela − INSS do 13º). Avos: mês com 15 dias ou mais de contrato no ano conta 1/12 (projeta até dezembro).
+function decimoTerceiroDe(c, ym){ try{
+  if(!c || c.vinculo==="fixo" || c.vinculo==="confianca" || c.admissaoCancelada || !ehCltMais(c, CLT_MAIS_ENV.v)) return null;
+  const [y,m]=String(ym).split("-").map(Number); if(m!==11 && m!==12) return null;
+  const sal=Number(c.salario)||0; if(sal<=0) return null;
+  const fimAno=y+"-12-31"; if((c.demissao&&c.demissao.data&&c.demissao.data.slice(0,4)===String(y)) || (c.fimContrato&&c.fimContrato<fimAno&&c.fimContrato.slice(0,4)===String(y))) return null;   // saiu no ano: 13º vai na rescisão
+  const adm=c.admissao && c.admissao.slice(0,4)===String(y) ? c.admissao : y+"-01-01"; if(c.admissao && c.admissao>fimAno) return null;
+  const avos=avos13(adm, fimAno); if(!avos) return null;
+  const r2=(x)=>Math.round((Number(x)||0)*100)/100;
+  const integral=r2(sal/12*avos), p1=r2(sal/12*avos/2);
+  if(m===11) return { parcela:1, avos, integral, valor:p1, inss:0, venc:y+"-11-30", desc:"13º salário · 1ª parcela: "+fmtBRL(sal)+" ÷ 12 × "+avos+" avo(s) ÷ 2 (sem descontos)" };
+  const inss=inssDe(integral); const p2=r2(integral-p1-inss);
+  return { parcela:2, avos, integral, p1, inss, valor:p2, venc:y+"-12-20", desc:"13º salário · 2ª parcela: integral "+fmtBRL(integral)+" ("+avos+"/12) − 1ª parcela "+fmtBRL(p1)+" − INSS "+fmtBRL(inss) };
+} catch(e){ return null; } }
 function custoEmpresaDe(c, l, cfg, envContab){ const r2=(x)=>Math.round((Number(x)||0)*100)/100;
   const rem=r2(l.salario+(l.extrasVal||0)+(l.notVal||0)+(l.dsrReflexo||0)+(l.reposicao||0)-(l.descFaltas||0)-(l.descDSR||0)-(l.descAtrasos||0));
   const sr=c.vinculo==="fixo"||!ehCltMais(c,envContab); const vtBruto=r2(l.vtLiquido!=null?l.vtLiquido:l.vt||0); const vt=r2(Math.max(0,vtBruto-(sr?0:(l.vtDesconto||0))));
   const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg);
   return {...e, rem, vt, vtDesc:sr?0:r2(l.vtDesconto||0), semReg:sr, total:r2(e.rem+e.encargos+vt)}; }
+// Conta de UMA pessoa no CMO: líquido → bruto → encargos → custo total (para a Diretoria entender)
+function ContaCMO({x,cfg}){ const r2=(v)=>Math.round((Number(v)||0)*100)/100;
+  const L=(rot,v,cls,sub)=><div className="flex justify-between gap-3 py-0.5"><span className={cx("text-slate-600",cls)}>{rot}{sub&&<span className="block text-[10px] text-slate-400">{sub}</span>}</span><span className={cx("tabular-nums font-semibold",cls)}>{fmtBRL(v)}</span></div>;
+  const ehClt=x.tipo==="clt"||x.tipo==="fixo"||x.tipo==="conf";
+  const outros=ehClt ? r2(x.rem-(x.liq||0)-(x.inssEmp||0)-(x.vtDescEmp||0)) : 0;
+  return <div className="grid md:grid-cols-3 gap-4 text-xs">
+    <div><div className="font-bold text-slate-700 mb-1">1. Quanto pagar à pessoa</div>
+      {L("Líquido (salário)",x.liq||0,"text-emerald-800")}
+      {x.vtPessoa>0 && L("Vale-transporte do mês",x.vtPessoa)}
+      <div className="border-t border-slate-200 mt-1 pt-1">{L("Total a pagar à pessoa",r2((x.liq||0)+(x.vtPessoa||0)),"font-bold text-slate-900")}</div>
+      {x.grat>0 && <div className="text-[10px] text-slate-500 mt-1">Inclui gratificação de {fmtBRL(x.grat)} para chegar ao combinado de {fmtBRL(x.combinado)}.</div>}</div>
+    <div><div className="font-bold text-slate-700 mb-1">2. Remuneração bruta (folha)</div>
+      {L("Líquido",x.liq||0)}
+      {ehClt && x.inssEmp>0 && L("+ INSS do empregado",x.inssEmp,"","retido do salário e recolhido ao governo")}
+      {ehClt && x.vtDescEmp>0 && L("+ 6% do VT",x.vtDescEmp,"","descontado do colaborador")}
+      {ehClt && Math.abs(outros)>0.009 && L(outros>0?"+ outros descontos":"− ajustes",Math.abs(outros),"","faltas de VT do mês anterior / rescisão")}
+      <div className="border-t border-slate-200 mt-1 pt-1">{L("= Remuneração bruta",x.rem,"font-bold text-slate-900")}</div></div>
+    <div><div className="font-bold text-slate-700 mb-1">3. Custo para a empresa</div>
+      {L("Remuneração bruta",x.rem)}
+      {x.d13>0 && L("+ 13º (1/12 do mês)",x.d13,"","reserva: paga em novembro/dezembro")}
+      {x.ferias>0 && L("+ Férias + 1/3 (1/12 do mês)",x.ferias,"","reserva: paga nas férias")}
+      {x.fgts>0 && L("+ FGTS "+cfg.fgts+"%",x.fgts,"","depósito mensal na conta FGTS")}
+      {x.inss>0 && L("+ INSS patronal",x.inss)}
+      {x.multa>0 && L("+ Provisão multa FGTS",x.multa)}
+      {x.vt>0 && L("+ VT (custo da empresa)",x.vt,"","VT − 6% do colaborador")}
+      <div className="border-t border-slate-200 mt-1 pt-1">{L("= Custo total no mês",x.total,"font-bold text-slate-900")}</div>
+      {x.semReg && ehClt && <div className="text-[10px] text-slate-500 mt-1">Sem registro (CLT normal / Freela Fixo): sem 13º, férias, FGTS e INSS.</div>}</div>
+  </div>; }
 function CMOPage(){
   const { clts, pjs, freelasComPagamentos, unidades, registros, pontoHist, getDossie, cltExtraAjuste, gorjetasCLT, escala, escalaOv, atestados, faltaDescontoDesde, feriadosExtras, acesso, cmoConfig, setCmoConfig, empresaContratante, envContab, salvarClt } = useStore();
   const toast=useContext(ToastCtx); const podeSigilo=!acesso||acesso.podeSigilo; const r2=(x)=>Math.round((Number(x)||0)*100)/100;
-  const [ym,setYm]=useState(hojeStr().slice(0,7)); const [uni,setUni]=useState("todas"); const [verCfg,setVerCfg]=useState(false); const [filtro,setFiltro]=useState("todos");
+  const [ym,setYm]=useState(hojeStr().slice(0,7)); const [uni,setUni]=useState("todas"); const [verCfg,setVerCfg]=useState(false); const [filtro,setFiltro]=useState("todos"); const [abertoCmo,setAbertoCmo]=useState(null); const [verEntenda,setVerEntenda]=useState(false);
   const [y,m]=ym.split("-").map(Number); const [ini,fim]=mesDe(y,m); const nd=(d)=>!!d&&d>=ini&&d<=fim;
   useRegistrosPeriodo(ini,fim);
   const cfgRaw=cmoConfig||{}; const cfg=cmoCfgDe(cfgRaw.enc);
@@ -2131,17 +2186,18 @@ function CMOPage(){
       .forEach(c=>{
         if(c.vinculo==="confianca"){ if(c.sigiloso && !podeSigilo) return; const pc=previstoConf(c,ini,fim); const rem=r2(pc.salario); if(rem<=0) return;
           const sr=ehSemReg(c); const e=sr?{rem,d13:0,ferias:0,fgts:0,inss:0,multa:0,encargos:0}:cmoEncargos(rem,cfg);
-          out.push({k:"conf-"+c.id, c, tipo:"conf", rot:sr?"Gerência":"Gerência CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:true, ...e, vt:0, total:r2(e.rem+e.encargos), obs:pc.dias<30?pc.dias+"/30 dias":""}); return; }
+          out.push({k:"conf-"+c.id, c, tipo:"conf", rot:sr?"Gerência":"Gerência CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:true, ...e, vt:0, total:r2(e.rem+e.encargos), liq:rem, vtPessoa:0, inssEmp:0, vtDescEmp:0, obs:pc.dias<30?pc.dias+"/30 dias":""}); return; }
         const l=calcFolhaLinha(c,ctx); const fixo=c.vinculo==="fixo";
         const ce=custoEmpresaDe(c,l,cfg,envContab); const rem=ce.rem, vt=ce.vt, sr=ce.semReg;
         if(rem<=0 && vt<=0) return;
         const e=ce;
-        const obs=[l.porDia?l.porDia.dias+" dia(s) trabalhado(s)":l.diasContrato<30?l.diasContrato+"/30 dias":"", c.demissao&&c.demissao.data&&nd(c.demissao.data)?"saiu "+fmtDataBR(c.demissao.data):"", (l.extrasVal||0)>0?"extras "+fmtBRL(l.extrasVal):"", (l.descFaltas||0)>0?"faltas −"+fmtBRL(l.descFaltas):""].filter(Boolean).join(" · ");
-        out.push({k:(fixo?"fixo-":"clt-")+c.id, c, tipo:fixo?"fixo":"clt", rot:fixo?"Freela Fixo":sr?"CLT":"CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:!fixo, ...e, vt, vtDesc:ce.vtDesc, total:ce.total, obs}); });
+        const obs=[l.porDia?l.porDia.dias+" dia(s) trabalhado(s)":l.diasContrato<30?l.diasContrato+"/30 dias":"", c.demissao&&c.demissao.data&&nd(c.demissao.data)?"saiu "+fmtDataBR(c.demissao.data):"", (l.extrasVal||0)>0?"extras "+fmtBRL(l.extrasVal):"", (l.descFaltas||0)>0?"faltas −"+fmtBRL(l.descFaltas):"", l.modoContab&&l.faltasQtd?l.faltasQtd+" falta(s): combinado "+fmtBRL(l.combinado):""].filter(Boolean).join(" · ");
+        const vtPessoa=r2(l.vtLiquido!=null?l.vtLiquido:(l.vt||0));
+        out.push({k:(fixo?"fixo-":"clt-")+c.id, c, tipo:fixo?"fixo":"clt", rot:fixo?"Freela Fixo":sr?"CLT":"CLT+", nome:c.nome, cargo:c.cargo, casa:casaDe(c.unidade), semReg:sr, podeReg:!fixo, ...e, vt, vtDesc:ce.vtDesc, total:ce.total, obs, liq:r2(l.liquido), vtPessoa, inssEmp:r2(l.inss||0), vtDescEmp:r2(l.vtDesconto||0), grat:r2(l.reposicao||0), combinado:l.combinado||0}); });
     (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim) && naCasa(pj.unidade)).forEach(pj=>{ const pv=pjValorNoPeriodo(pj,ini,fim); const v=r2(pv.total); if(v<=0) return; const d=pv.det.find(x=>!x.cheio);
-      out.push({k:"pj-"+pj.id, tipo:"pj", rot:"PJ", nome:pj.nome, cargo:pj.servico||"Prestação de serviço", casa:casaDe(pj.unidade), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, obs:d?d.dias+" dia(s) do mês":""}); });
+      out.push({k:"pj-"+pj.id, tipo:"pj", rot:"PJ", nome:pj.nome, cargo:pj.servico||"Prestação de serviço", casa:casaDe(pj.unidade), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, liq:v, vtPessoa:0, inssEmp:0, vtDescEmp:0, obs:d?d.dias+" dia(s) do mês":""}); });
     if(cfg.freelas) (freelasComPagamentos||[]).forEach(f=>{ const js=(f.jornadasHist||[]).filter(j=>nd(j.data) && naCasa(j.unidade)); if(!js.length) return; const v=r2(js.reduce((s,j)=>s+(Number(j.valor)||0),0)); if(v<=0) return;
-      out.push({k:"free-"+f.id, tipo:"free", rot:"Freelancer", nome:f.nome, cargo:f.cargo||"Freelancer", casa:[...new Set(js.map(j=>casaDe(j.unidade)))].join(", "), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, obs:js.length+" diária(s)"}); });
+      out.push({k:"free-"+f.id, tipo:"free", rot:"Freelancer", nome:f.nome, cargo:f.cargo||"Freelancer", casa:[...new Set(js.map(j=>casaDe(j.unidade)))].join(", "), semReg:true, podeReg:false, rem:v, d13:0, ferias:0, fgts:0, inss:0, multa:0, encargos:0, vt:0, total:v, liq:v, vtPessoa:0, inssEmp:0, vtDescEmp:0, obs:js.length+" diária(s)"}); });
     const ord={clt:0,conf:1,fixo:2,pj:3,free:4}; return out.sort((a,b)=>(ord[a.tipo]-ord[b.tipo])||b.total-a.total);
   },[clts,pjs,freelasComPagamentos,registros,pontoHist,ym,uni,cmoConfig,envContab,escala,escalaOv,atestados,cltExtraAjuste,gorjetasCLT,faltaDescontoDesde,feriadosExtras,podeSigilo]); // eslint-disable-line
   const soma=(arr,k)=>r2(arr.reduce((s,x)=>s+(Number(x[k])||0),0));
@@ -2157,15 +2213,15 @@ function CMOPage(){
   const regTxt=cfg.regime==="presumido"?`INSS patronal ${(cfg.patronal).toLocaleString("pt-BR")}% (${cfg.inss}% + RAT ${cfg.rat}% + terceiros ${cfg.terceiros}%)`:"Simples Nacional: INSS patronal no DAS (0% na folha)";
   const explic=`CLT+ (registro da contabilidade e contrato assinado): remuneração do mês (salário proporcional + extras, noturno e DSR − faltas) + 13º (1/12) + férias (1/12) + 1/3 de férias + FGTS ${cfg.fgts}%${cfg.patronal?" + INSS patronal "+cfg.patronal.toLocaleString("pt-BR")+"%":""} sobre tudo${cfg.multaFGTS?" + provisão da multa de 40% do FGTS":""} + VT (já sem os 6% descontados do colaborador). CLT sem o registro da contabilidade e Freela Fixo: só salário/dias + VT. PJ: valor do contrato no mês. Freelancers: diárias lançadas no mês.`;
   // ---- exportar ----
-  const colsX=[["Colaborador","nome"],["Vínculo","rot"],["Cargo","cargo"],["Casa","casa"],["Registro","reg"],["Remuneração","rem"],["13º (1/12)","d13"],["Férias + 1/3","ferias"],["FGTS","fgts"],["INSS patronal","inss"],["Prov. multa FGTS","multa"],["VT (empresa)","vt"],["Custo total","total"],["Observação","obs"]];
+  const colsX=[["Colaborador","nome"],["Vínculo","rot"],["Cargo","cargo"],["Casa","casa"],["Registro","reg"],["Líquido a pagar","liq"],["VT à pessoa","vtPessoa"],["INSS do empregado","inssEmp"],["Remuneração (bruto)","rem"],["13º (1/12)","d13"],["Férias + 1/3","ferias"],["FGTS","fgts"],["INSS patronal","inss"],["Prov. multa FGTS","multa"],["VT (empresa)","vt"],["Custo total","total"],["Observação","obs"]];
   const exportarExcel=async()=>{ if(!linhas.length){ toast("Nada no mês"); return; } if(!window.ExcelJS){ toast("Biblioteca Excel não carregada — tente de novo"); return; }
     const wb=new ExcelJS.Workbook(); const ws=wb.addWorksheet("CMO "+ym); ws.addRow(["CMO — Custo de Mão de Obra · "+fmtCompetencia(ym)+" · "+uNome]).font={bold:true,size:13}; ws.addRow([regTxt]); ws.addRow([]);
     const h=ws.addRow(colsX.map(c=>c[0])); h.font={bold:true}; h.eachCell(c=>{ c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFE8F1E6"}}; });
     linhas.forEach(x=>ws.addRow(colsX.map(([,k])=>k==="reg"?(x.tipo==="clt"||x.tipo==="conf"?(x.semReg?"CLT (sem encargos)":"CLT+ (com encargos)"):"—"):x[k]??"")));
-    const t=ws.addRow(["TOTAL","","","","",totRem,soma(linhas,"d13"),soma(linhas,"ferias"),soma(linhas,"fgts"),soma(linhas,"inss"),soma(linhas,"multa"),totVT,tot,fat?"Faturamento "+fmtBRL(fat)+" · CMO "+pct(tot):""]); t.font={bold:true};
-    for(let i=6;i<=13;i++) ws.getColumn(i).numFmt='"R$" #,##0.00'; ws.columns.forEach((c,i)=>{ c.width=i===0?30:i===13?40:i<5?16:14; });
-    ws.addRow([]); ws.addRow(["Resumo por vínculo"]).font={bold:true}; GRUPOS.forEach(([k,l])=>{ if(porTipo[k]) ws.addRow([l,"","","","","","","","","","","",porTipo[k]]); });
-    if(porCasa.length){ ws.addRow([]); ws.addRow(["Resumo por casa"]).font={bold:true}; [...porCasa,...(semCasa?[semCasa]:[])].forEach(c=>ws.addRow([c.nome,c.n+" pessoa(s)","","","","","","","","","","",c.total])); }
+    const t=ws.addRow(["TOTAL","","","","",soma(linhas,"liq"),soma(linhas,"vtPessoa"),soma(linhas,"inssEmp"),totRem,soma(linhas,"d13"),soma(linhas,"ferias"),soma(linhas,"fgts"),soma(linhas,"inss"),soma(linhas,"multa"),totVT,tot,fat?"Faturamento "+fmtBRL(fat)+" · CMO "+pct(tot):""]); t.font={bold:true};
+    for(let i=6;i<=16;i++) ws.getColumn(i).numFmt='"R$" #,##0.00'; ws.columns.forEach((c,i)=>{ c.width=i===0?30:i===16?40:i<5?16:14; });
+    ws.addRow([]); ws.addRow(["Resumo por vínculo"]).font={bold:true}; GRUPOS.forEach(([k,l])=>{ if(porTipo[k]) ws.addRow([l,"","","","","","","","","","","","","","",porTipo[k]]); });
+    if(porCasa.length){ ws.addRow([]); ws.addRow(["Resumo por casa"]).font={bold:true}; [...porCasa,...(semCasa?[semCasa]:[])].forEach(c=>ws.addRow([c.nome,c.n+" pessoa(s)","","","","","","","","","","","","","",c.total])); }
     ws.addRow([]); ws.addRow([explic]);
     const buf=await wb.xlsx.writeBuffer(); baixarBlob(new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),"CMO "+ym+" - "+uNome+".xlsx"); toast("Excel do CMO gerado"); };
   const exportarPdf=async()=>{ if(!linhas.length){ toast("Nada no mês"); return; }
@@ -2190,7 +2246,7 @@ function CMOPage(){
       GRUPOS.forEach(([k,l])=>{ const ls=linhas.filter(x=>x.tipo===k); if(!ls.length) return; if(yy<90) nova(); txt(l.toUpperCase(),M,yy,{bold:true,size:8.5,cor:C.esc}); yy-=12; cabec();
         ls.forEach(x=>{ if(yy<40){ nova(); cabec(); } txt(x.nome.slice(0,34),M+4,yy,{bold:true,size:7.5}); txt((x.rot+" · "+x.casa).slice(0,40),M+170,yy,{size:7,cor:C.cinza});
           [x.rem,x.d13,x.ferias,x.fgts,x.inss,x.multa,x.vt].forEach((v,i)=>dir(v?fmtBRL(v):"-",XR[3+i],yy,{size:7.5})); dir(fmtBRL(x.total),W-M-4,yy,{bold:true,size:7.5});
-          if(x.obs){ yy-=8.5; txt(x.obs.slice(0,120),M+12,yy,{size:6.3,cor:C.cinza}); } pg.drawLine({start:{x:M,y:yy-3},end:{x:W-M,y:yy-3},thickness:0.3,color:C.linha}); yy-=11; });
+          { yy-=8.5; txt(("Líquido a pagar "+fmtBRL(x.liq||0)+(x.vtPessoa?" + VT "+fmtBRL(x.vtPessoa)+" = "+fmtBRL(r2((x.liq||0)+x.vtPessoa)):"")+(x.inssEmp?" · INSS do empregado "+fmtBRL(x.inssEmp):"")+(x.obs?" · "+x.obs:"")).slice(0,170),M+12,yy,{size:6.3,cor:C.esc}); } pg.drawLine({start:{x:M,y:yy-3},end:{x:W-M,y:yy-3},thickness:0.3,color:C.linha}); yy-=11; });
         if(yy<40) nova(); dir("Subtotal "+l+": "+fmtBRL(porTipo[k]),W-M-4,yy,{bold:true,size:8}); yy-=16; });
       if(yy<70) nova(); pg.drawRectangle({x:M,y:yy-8,width:W-2*M,height:20,color:C.esc}); txt("TOTAL",M+6,yy-1,{bold:true,size:9,cor:C.branco});
       [totRem,soma(linhas,"d13"),soma(linhas,"ferias"),soma(linhas,"fgts"),soma(linhas,"inss"),soma(linhas,"multa"),totVT].forEach((v,i)=>dir(fmtBRL(v),XR[3+i],yy-1,{bold:true,size:7.5,cor:C.branco})); dir(fmtBRL(tot),W-M-4,yy-1,{bold:true,size:9,cor:C.branco}); yy-=24;
@@ -2234,18 +2290,34 @@ function CMOPage(){
         {uni==="todas" ? [...porCasa,...(semCasa?[semCasa]:[])].map(c=><div key={c.nome} className="flex justify-between text-sm py-1 border-b border-slate-50 last:border-0"><span className="text-slate-600">{c.nome} <span className="text-xs text-slate-400">({c.n})</span></span><span className="font-semibold tabular-nums">{fmtBRL(c.total)}</span></div>)
           : <div className="text-sm text-slate-600 space-y-1"><div className="flex justify-between"><span>Remunerações</span><span className="tabular-nums">{fmtBRL(totRem)}</span></div><div className="flex justify-between"><span>Encargos e provisões</span><span className="tabular-nums">{fmtBRL(totEnc)}</span></div><div className="flex justify-between"><span>VT</span><span className="tabular-nums">{fmtBRL(totVT)}</span></div></div>}
       </Card></div>
+    <Card className="p-4 mb-4" aria-label="Entenda os encargos">
+      <button onClick={()=>setVerEntenda(v=>!v)} className="w-full flex items-center justify-between text-left"><span className="font-bold text-slate-800">Entenda a conta: do líquido ao custo total</span><span className="text-xs text-brand-700 font-semibold">{verEntenda?"fechar":"abrir"}</span></button>
+      {verEntenda && <div className="mt-3 grid md:grid-cols-2 gap-3 text-sm text-slate-600">
+        <div className="space-y-1.5">
+          <div><b className="text-emerald-800">Líquido a pagar</b> — o que cai na conta do colaborador no dia do pagamento (salário, já com os descontos). O VT é pago à parte.</div>
+          <div><b>Remuneração (bruto)</b> — líquido + descontos do colaborador: INSS do empregado (retido e recolhido ao governo) e 6% do VT. É o valor da folha da contabilidade (base do INSS/FGTS).</div>
+          <div><b>Gratificação</b> (CLT+ com combinado) — complemento para o líquido chegar ao valor combinado com a Diretoria; faz parte do bruto.</div></div>
+        <div className="space-y-1.5">
+          <div><b>13º (1/12) e Férias + 1/3</b> — não é pago agora: é a reserva do mês. A cada mês trabalhado a pessoa ganha 1/12 de 13º e 1/12 de férias (+ 1/3), pagos em dezembro e nas férias.</div>
+          <div><b>FGTS {cfg.fgts}%</b> — depositado pela empresa todo mês na conta FGTS do colaborador (sobre o bruto, o 13º e as férias).</div>
+          <div><b>INSS patronal</b> — {cfg.patronal?cfg.patronal.toLocaleString("pt-BR")+"% pago pela empresa sobre a folha (Lucro Presumido/Real).":"no Simples Nacional já está dentro do DAS, por isso fica zerado aqui."}</div>
+          <div><b>VT</b> — o que a empresa gasta de vale-transporte (já sem os 6% descontados do colaborador).</div>
+          <div><b>Custo total</b> = bruto + 13º + férias + FGTS + INSS patronal + VT. Clique numa pessoa para ver a conta dela.</div></div></div>}
+    </Card>
     <Card className="overflow-hidden">
       <div className="p-3 flex flex-wrap gap-2 border-b border-slate-100">{[["todos","Todos"],...GRUPOS.filter(([k])=>porTipo[k]).map(([k,l])=>[k,l])].map(([k,l])=><button key={k} onClick={()=>setFiltro(k)} className={cx("px-3 py-1.5 rounded-lg text-xs font-semibold border", filtro===k?"grad-brand text-white border-transparent":"bg-white border-slate-200 text-slate-600")}>{l}</button>)}</div>
       <RolagemX><table className="w-full text-sm" aria-label="Tabela CMO"><thead className="bg-slate-50 text-xs text-slate-500"><tr>
-        <th className="px-3 py-2 font-semibold text-left">Colaborador</th><th className="px-3 py-2 font-semibold text-left">Vínculo</th><th className={th}>Remuneração</th><th className={th}>13º (1/12)</th><th className={th}>Férias + 1/3</th><th className={th}>FGTS</th><th className={th}>INSS patronal</th>{cfg.multaFGTS&&<th className={th}>Prov. multa</th>}<th className={th}>VT</th><th className={th}>Custo total</th></tr></thead>
-        <tbody className="divide-y divide-slate-100">{vis.map(x=><tr key={x.k} aria-label={"CMO "+x.nome}>
+        <th className="px-3 py-2 font-semibold text-left">Colaborador</th><th className="px-3 py-2 font-semibold text-left">Vínculo</th><th className={cx(th,"bg-emerald-50 text-emerald-800")}>Líquido a pagar</th><th className={th}>Remuneração (bruto)</th><th className={th}>13º (1/12)</th><th className={th}>Férias + 1/3</th><th className={th}>FGTS</th><th className={th}>INSS patronal</th>{cfg.multaFGTS&&<th className={th}>Prov. multa</th>}<th className={th}>VT</th><th className={th}>Custo total</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">{vis.map(x=>[<tr key={x.k} aria-label={"CMO "+x.nome} onClick={()=>setAbertoCmo(k=>k===x.k?null:x.k)} className="cursor-pointer hover:bg-slate-50/70" title="Clique para ver a conta (líquido → bruto → encargos → custo)">
           <td className="px-3 py-2"><div className="font-semibold text-slate-800">{x.nome}</div><div className="text-[11px] text-slate-400">{[x.cargo,x.casa,x.obs].filter(Boolean).join(" · ")}</div></td>
           <td className="px-3 py-2 whitespace-nowrap"><Badge tone={x.tipo==="clt"||x.tipo==="conf"?(x.semReg?"slate":"green"):x.tipo==="fixo"?"free":x.tipo==="pj"?"blue":"slate"}>{x.rot}</Badge>
-            {x.podeReg && <button onClick={()=>togReg(x.c)} className="block text-[11px] text-brand-700 hover:underline mt-1" aria-label={"Registro "+x.nome}>{x.semReg?"marcar CLT+":"tirar CLT+"}</button>}</td>
+            {x.podeReg && <button onClick={(e)=>{ e.stopPropagation(); togReg(x.c); }} className="block text-[11px] text-brand-700 hover:underline mt-1" aria-label={"Registro "+x.nome}>{x.semReg?"marcar CLT+":"tirar CLT+"}</button>}</td>
+          <td className={cx(td,"bg-emerald-50/60")} aria-label={"Líquido "+x.nome}><div className="font-bold text-emerald-800">{fmtBRL(x.liq||0)}</div>{x.vtPessoa>0 && <div className="text-[10px] text-slate-500">+ VT {fmtBRL(x.vtPessoa)} = <b>{fmtBRL(r2((x.liq||0)+x.vtPessoa))}</b></div>}</td>
           <td className={td}>{fmtBRL(x.rem)}</td><td className={td}>{x.d13?fmtBRL(x.d13):"—"}</td><td className={td}>{x.ferias?fmtBRL(x.ferias):"—"}</td><td className={td}>{x.fgts?fmtBRL(x.fgts):"—"}</td><td className={td}>{x.inss?fmtBRL(x.inss):"—"}</td>{cfg.multaFGTS&&<td className={td}>{x.multa?fmtBRL(x.multa):"—"}</td>}<td className={td}>{x.vt?fmtBRL(x.vt):"—"}</td>
-          <td className={cx(td,"font-bold text-slate-900")} aria-label={"Custo "+x.nome}>{fmtBRL(x.total)}</td></tr>)}
-          {!vis.length && <tr><td colSpan={10} className="px-3 py-8 text-center text-slate-400">Ninguém com custo neste mês.</td></tr>}</tbody>
-        {vis.length>0 && <tfoot className="bg-slate-50 font-bold text-slate-800"><tr><td className="px-3 py-2" colSpan={2}>Total {filtro==="todos"?"":"("+vis.length+")"}</td><td className={td}>{fmtBRL(soma(vis,"rem"))}</td><td className={td}>{fmtBRL(soma(vis,"d13"))}</td><td className={td}>{fmtBRL(soma(vis,"ferias"))}</td><td className={td}>{fmtBRL(soma(vis,"fgts"))}</td><td className={td}>{fmtBRL(soma(vis,"inss"))}</td>{cfg.multaFGTS&&<td className={td}>{fmtBRL(soma(vis,"multa"))}</td>}<td className={td}>{fmtBRL(soma(vis,"vt"))}</td><td className={td} aria-label="Total CMO">{fmtBRL(soma(vis,"total"))}</td></tr></tfoot>}
+          <td className={cx(td,"font-bold text-slate-900")} aria-label={"Custo "+x.nome}>{fmtBRL(x.total)}</td></tr>,
+          abertoCmo===x.k && <tr key={x.k+"-c"} className="bg-slate-50"><td colSpan={12} className="px-4 py-3" aria-label={"Conta CMO "+x.nome}><ContaCMO x={x} cfg={cfg}/></td></tr>])}
+          {!vis.length && <tr><td colSpan={12} className="px-3 py-8 text-center text-slate-400">Ninguém com custo neste mês.</td></tr>}</tbody>
+        {vis.length>0 && <tfoot className="bg-slate-50 font-bold text-slate-800"><tr><td className="px-3 py-2" colSpan={2}>Total {filtro==="todos"?"":"("+vis.length+")"}</td><td className={cx(td,"text-emerald-800")} aria-label="Total líquido">{fmtBRL(soma(vis,"liq"))}<div className="text-[10px] font-normal text-slate-500">+ VT {fmtBRL(soma(vis,"vtPessoa"))}</div></td><td className={td}>{fmtBRL(soma(vis,"rem"))}</td><td className={td}>{fmtBRL(soma(vis,"d13"))}</td><td className={td}>{fmtBRL(soma(vis,"ferias"))}</td><td className={td}>{fmtBRL(soma(vis,"fgts"))}</td><td className={td}>{fmtBRL(soma(vis,"inss"))}</td>{cfg.multaFGTS&&<td className={td}>{fmtBRL(soma(vis,"multa"))}</td>}<td className={td}>{fmtBRL(soma(vis,"vt"))}</td><td className={td} aria-label="Total CMO">{fmtBRL(soma(vis,"total"))}</td></tr></tfoot>}
       </table></RolagemX></Card>
     <p className="text-[11px] text-slate-500 mt-3">{explic} Gorjetas não entram (são repassadas dos clientes). Rescisões pagas no mês saem das provisões de 13º e férias já diluídas. Marque <b>CLT+</b> quem já tem o registro feito pela contabilidade e o contrato assinado (aqui ou em Colaboradores) — só esses entram com encargos.</p>
   </div>; }
@@ -3677,6 +3749,21 @@ function PreviaVT({p}){
     return <span key={ini} className="block"><b className="text-slate-700">{MESES_LONGO[m-1]}/{a}:</b> {d} dias × {fmtBRL(v)} = <b className="text-brand-700">{fmtBRL(Math.round(d*v*100)/100)}</b></span>; })}
     <span className="block">Folgas da escala já descontadas. Faltas do mês são descontadas do VT do mês seguinte.</span></span>;
 }
+// Em qual CNPJ a pessoa está registrada (folha, holerite e apontamentos saem por empresa)
+function EmpresaRegField({f,setF}){ const { empresasExtra, setEmpresasExtra, empresaContratante } = useStore(); const [nova,setNova]=useState(null);
+  const princ=empresaEfetiva(empresaContratante);
+  const salvarNova=()=>{ const razao=String(nova.razao||"").trim(), cnpj=String(nova.cnpj||"").trim(); if(!razao||soDigitos(cnpj).length!==14){ alert("Informe a razão social e o CNPJ (14 números)."); return; }
+    const id="e"+Date.now().toString(36); setEmpresasExtra(p=>[...(p||[]),{id,razao,cnpj}]); setF(p=>({...p,empresaReg:id})); setNova(null); };
+  return <div className="sm:col-span-2"><Field label="Registrado no CNPJ">
+    <Select value={f.empresaReg||""} onChange={e=>{ if(e.target.value==="__nova") setNova({razao:"",cnpj:""}); else setF(p=>({...p,empresaReg:e.target.value})); }} aria-label="Registrado no CNPJ">
+      <option value="">{princ.razao} · {princ.cnpj} (principal)</option>
+      {(empresasExtra||[]).map(x=><option key={x.id} value={x.id}>{x.razao} · {x.cnpj}</option>)}
+      <option value="__nova">+ Cadastrar outro CNPJ…</option></Select>
+    {nova && <div className="mt-2 grid sm:grid-cols-[1fr_200px_auto] gap-2 items-end p-2 rounded-xl bg-slate-50 border border-slate-200">
+      <Input placeholder="Razão social" value={nova.razao} onChange={e=>setNova({...nova,razao:e.target.value})} aria-label="Razão social da empresa"/>
+      <Input placeholder="00.000.000/0000-00" value={nova.cnpj} onChange={e=>setNova({...nova,cnpj:e.target.value})} aria-label="CNPJ da empresa"/>
+      <div className="flex gap-1"><Btn size="sm" onClick={salvarNova}>Salvar</Btn><Btn size="sm" variant="ghost" onClick={()=>setNova(null)}>Cancelar</Btn></div></div>}
+    <span className="block text-[11px] text-slate-400 mt-1 normal-case font-normal tracking-normal">Ex.: manobrista registrado no CNPJ do seguro do estacionamento. A folha, o holerite e os apontamentos saem com esta empresa.</span></Field></div>; }
 function ColabForm({ tipo, inicial, onSalvar, onClose, vinculo }) {
   const ehFixo = vinculo==="fixo" || inicial?.vinculo==="fixo";
   const ehConf = vinculo==="confianca" || inicial?.vinculo==="confianca"; // cargo de confiança: NÃO bate ponto, só salário na folha
@@ -3782,6 +3869,7 @@ function ColabForm({ tipo, inicial, onSalvar, onClose, vinculo }) {
         <Field label="Salário mensal (R$)"><Input type="number" value={f.salario||0} onChange={e=>set("salario",Number(e.target.value))} placeholder="Ex.: 2200"/></Field>
         <Field label="Salário combinado c/ Diretoria (R$)"><Input type="number" value={f.salarioCombinado||""} onChange={e=>set("salarioCombinado",Number(e.target.value)||0)} placeholder="Ex.: 3500 (opcional)"/>
           <span className="block text-[11px] text-slate-400 mt-1 normal-case font-normal tracking-normal">Se salário + extras + gorjetas do mês não chegarem a esse valor, a folha mostra a reposição.</span></Field>
+        <EmpresaRegField f={f} setF={setF}/>
         <Field label="Vale-transporte por dia (R$)"><Input type="number" step="0.01" min="0" value={f.vtDia??""} onChange={e=>{ const v=e.target.value===""?"":Number(e.target.value); setF(p=>({...p, vtDia:v})); }} placeholder="Ex.: 10,60 (ida e volta)" aria-label="Vale-transporte por dia"/>
           <PreviaVT p={f}/></Field>
       </> : <>
@@ -4425,7 +4513,7 @@ function pagoAMaisAnterior(c, ym, env){ try{
   const credSal = (cs.valor==null||cs.valor==="") && cs.credito && Number(cs.credito.valor)>0 ? r2(Math.min(Number(cs.credito.valor), Math.max(0,salExc))) : 0;
   return { de:prev, auto, autoVT: auto>0 && vtExc>0.009 && !vtCP ? Math.min(auto,vtExc) : 0, credVT, credSal, vtExc, salExc };
 } catch(e){ return { de:"", auto:0, autoVT:0, credVT:0, credSal:0, vtExc:0, salExc:0 }; } }
-const TIPOS_CONTA=[["clt","CLT"],["fixo","Freela Fixo"],["pj","PJ"],["vt","Vale-transporte"],["free","Freelancers"],["conf","Gerência & Diretoria"],["manual","Manuais"]];
+const TIPOS_CONTA=[["clt","CLT"],["fixo","Freela Fixo"],["pj","PJ"],["vt","Vale-transporte"],["13","13º salário"],["free","Freelancers"],["conf","Gerência & Diretoria"],["manual","Manuais"]];
 const TIPOS_MANUAL=["Vale-transporte","Adiantamento","Complemento de salário","Bônus / gratificação","Reembolso","Outro"];
 const FORMAS_PAG=["Dinheiro","Pix","Transferência","Cartão / VT eletrônico","Cartão Caju","Outro"];
 // Baixa em parcelas (ex.: VT em 2x no cartão Caju): lembra a última escolha por tipo de conta neste navegador
@@ -4465,10 +4553,13 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
         const pc=previstoConf(c,ini,fim); const dc=pc.dias, rc=pc.rescisao;
         out.push({k:"conf-"+c.id, tipo:"conf", pid:c.id, ref:c, rescisao:rc, nome:c.nome, desc:(c.cargo||"Gerência")+(dc<30?" · "+dc+"/30 dias":"")+(rc?" · rescisão":""), dias:null, previsto:pc.total, venc:rc?rc.prazo:dataSal, pix:c.pix||"", unidade:c.unidade}); return; }
       const l=calcFolhaLinha(c,folhaCtx); const t=c.vinculo==="fixo"?"fixo":"clt";
-      out.push({k:t+"-"+c.id, tipo:t, pid:c.id, ref:c, det:l, rescisao:l.rescisao, nome:c.nome, desc:(c.cargo||"")+(l.rescisao?" · saldo de salário + rescisão":" · salário")+" · "+(l.dias||[]).length+" dia(s) trab."+(l.diasContrato<30?" ("+l.diasContrato+"/30 de contrato)":""), dias:(l.dias||[]).length, previsto:l.liquido, venc:l.rescisao?l.rescisao.prazo:dataSal, pix:c.pix||"", unidade:c.unidade});
+      const empC=c.empresaReg?empresaDoColab(c):null;
+      out.push({k:t+"-"+c.id, tipo:t, pid:c.id, ref:c, det:l, rescisao:l.rescisao, nome:c.nome, desc:(empC?"CNPJ "+empC.razao+" · ":"")+(c.cargo||"")+(l.rescisao?" · saldo de salário + rescisão":" · salário")+" · "+(l.dias||[]).length+" dia(s) trab."+(l.diasContrato<30?" ("+l.diasContrato+"/30 de contrato)":""), dias:(l.dias||[]).length, previsto:l.liquido, venc:l.rescisao?l.rescisao.prazo:dataSal, pix:c.pix||"", unidade:c.unidade});
       const ajVT=(aj["vt-"+c.id]||{}).valor; const temAjVT=ajVT!=null&&ajVT!==""&&Number(ajVT)>0;
       const temPgVT=(pagamentosCLT[String(c.id)]||[]).some(p=>p.tipo==="vt"&&p.comp===ymRef);
-      if(l.vt>0||temAjVT||temPgVT) out.push({k:"vt-"+c.id, tipo:"vt", pid:c.id, ref:c, nome:c.nome, desc:l.vt>0?"VT · "+l.vtDias+" dia(s) de escala"+(l.vtFaltasValor>0?" · − "+l.vtFaltasAnt+" falta(s) de "+fmtCompetencia(l.vtMesAnt):""):"VT combinado do mês", dias:l.vtDias, previsto:(l.vtLiquido!=null?l.vtLiquido:l.vt)||0, vtInfo:l, venc:(c.admissao&&c.admissao>dataVT&&c.admissao<=(fim||"9999"))?c.admissao:dataVT, pix:c.pix||"", unidade:c.unidade}); });
+      if(l.vt>0||temAjVT||temPgVT) out.push({k:"vt-"+c.id, tipo:"vt", pid:c.id, ref:c, nome:c.nome, desc:l.vt>0?"VT · "+l.vtDias+" dia(s) de escala"+(l.vtFaltasValor>0?" · − "+l.vtFaltasAnt+" falta(s) de "+fmtCompetencia(l.vtMesAnt):""):"VT combinado do mês", dias:l.vtDias, previsto:(l.vtLiquido!=null?l.vtLiquido:l.vt)||0, vtInfo:l, venc:(c.admissao&&c.admissao>dataVT&&c.admissao<=(fim||"9999"))?c.admissao:dataVT, pix:c.pix||"", unidade:c.unidade});
+      // 13º salário (só CLT+): 1ª parcela em novembro (até 30/11) e 2ª em dezembro (até 20/12, com o INSS do 13º)
+      const d13=decimoTerceiroDe(c, ymRef); if(d13) out.push({k:"13-"+c.id, tipo:"13", pid:c.id, ref:c, nome:c.nome, desc:d13.desc, dias:null, previsto:d13.valor, d13, venc:d13.venc, pix:c.pix||"", unidade:c.unidade}); });
     (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim)).filter(naCasa).forEach(pj=>{ const meses=pjMesesNoPeriodo(pj,ini,fim);
       const pv=pjValorNoPeriodo(pj,ini,fim); const descPJ=(pj.servico||"Prestação de serviço")+((pv.det.find(d=>!d.cheio))?" · proporcional "+pv.det.filter(d=>!d.cheio).map(d=>d.dias+" dia(s)").join(", "):"");
       const parc=pjParcelasNoMes(pj,ymRef,pv.total);
@@ -4485,8 +4576,9 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
     if(l.tipo==="pj"){ const todos=(pagamentosPJ[String(l.pid)]||[]).filter(p=>pagoNaCompetencia(p,ymRef,naData)); if(!(l.parcelaN>1)) return todos;
       return pjAlocarPagos(todos,l.parcelasVals)[l.parcela-1]||[]; }
     if(l.tipo==="vt") return (pagamentosCLT[String(l.pid)]||[]).filter(p=>p.tipo==="vt" && p.comp===ymRef);
+    if(l.tipo==="13") return (pagamentosCLT[String(l.pid)]||[]).filter(p=>p.tipo==="13" && p.comp===ymRef);
     if(l.tipo==="free") return (pagamentosFreela[String(l.pid)]||[]).filter(p=>p.comp?p.comp===ymRef:(p.semana?p.semana.slice(0,7)===ymRef:naData(p.ref||p.data||"")));
-    return (pagamentosCLT[String(l.pid)]||[]).filter(p=>p.tipo!=="vt" && pagoNaCompetencia(p,ymRef,naData)); };
+    return (pagamentosCLT[String(l.pid)]||[]).filter(p=>p.tipo!=="vt" && p.tipo!=="13" && pagoNaCompetencia(p,ymRef,naData)); };
   const envExc={ clts, pjs, relFin, pagamentosCLT, pagamentosPJ, registros, pontoHist, escala, escalaOv, atestados, cltExtraAjuste, gorjetasCLT, getDossie, faltaDescontoDesde, feriadosExtras };
   const linhas0=[...base, ...manuais.filter(m=>uni==="todas"||!m.unidade||Number(m.unidade)===Number(uni)).map(m=>({k:"man-"+m.id, tipo:"manual", id:m.id, nome:m.nome, desc:m.tipoLanc+(m.desc?" · "+m.desc:""), dias:null, previsto:Number(m.valor)||0, venc:m.venc||"", baixas:m.baixas||[], pix:"", unidade:m.unidade, manual:true}))]
     .map(l=>{ const a=aj[l.k]||{};
@@ -4525,7 +4617,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
   useEffect(()=>{ if(modo==="financeiro"||!_fixCred.length) return; const leg=(ini||"")+"|"+(fim||"")+"|todas";
     _fixCred.forEach(([k,real])=>{ if(real>0.009) relFinLancarCredito(setRelFin,ymRef,leg,k,real); else relFinDesfazerCredito(setRelFin,ymRef,leg,k); }); },[_fixKey]); // eslint-disable-line
   // ---- filtros ----
-  const [tiposSel,setTiposSel]=useState(()=> modo==="financeiro" ? ["clt","fixo","pj","vt"] : TIPOS_CONTA.map(t=>t[0]));
+  const [tiposSel,setTiposSel]=useState(()=> modo==="financeiro" ? ["clt","fixo","pj","vt","13"] : TIPOS_CONTA.map(t=>t[0]));
   const [stSel,setStSel]=useState("todos");   // todos | apagar | vencido | pago
   const [ordem,setOrdem]=useState("tipo");    // tipo | venc
   const togTipo=(t)=>setTiposSel(p=>p.includes(t)?p.filter(x=>x!==t):[...p,t]);
@@ -4547,12 +4639,12 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
     if(lista.some(p=>!p.data)){ toast("Informe a data"+(n>1?" de cada parcela":" do pagamento")); return; }
     const tot=r2(lista.reduce((s2,p)=>s2+p.valor,0));
     const taxaB=(l.tipo==="vt" && baixa.comTaxa) ? r2(Number(String(baixa.taxa).replace(",","."))||0) : 0;   // taxa da recarga (Caju): fica separada do VT do colaborador
-    lista.forEach((p,ip)=>{ const rot=(l.tipo==="vt"?"Vale-transporte":"Pagamento")+" "+fmtCompetencia(ymRef)+(p.parc?" · parcela "+p.parc+"/"+lista.length:"")+" · "+forma;
+    lista.forEach((p,ip)=>{ const rot=(l.tipo==="vt"?"Vale-transporte":l.tipo==="13"?"13º salário":"Pagamento")+" "+fmtCompetencia(ymRef)+(p.parc?" · parcela "+p.parc+"/"+lista.length:"")+" · "+forma;
       const pg={ data:p.data, ref:ymRef+"-01", comp:ymRef, valor:p.valor, forma, obs:baixa.obs?(baixa.obs+(p.parc?" · parcela "+p.parc+"/"+lista.length:"")):rot, origem:"contas", ...(p.parc?{parcelaBaixa:p.parc, parcelasBaixa:lista.length}:{}) };
       if(l.tipo==="manual") salvar(c=>({...c,manuais:c.manuais.map(m=>m.id===l.id?{...m,baixas:[...(m.baixas||[]),{...pg,id:Math.random().toString(36).slice(2)}]}:m)}));
       else if(l.tipo==="pj") addPagamentoPJ(l.pid,l.parcelaN>1?{...pg,parcela:l.parcela,obs:baixa.obs||("Parcela "+l.parcela+"/"+l.parcelaN+" · "+fmtCompetencia(ymRef)+" · "+forma)}:pg);
       else if(l.tipo==="free") addPagamentoFreela(l.pid,pg);
-      else addPagamentoCLT(l.pid,{...pg, tipo:l.tipo==="vt"?"vt":"salario", ...(taxaB>0&&ip===0?{taxaRecarga:taxaB}:{})}); });
+      else addPagamentoCLT(l.pid,{...pg, tipo:l.tipo==="vt"?"vt":l.tipo==="13"?"13":"salario", ...(taxaB>0&&ip===0?{taxaRecarga:taxaB}:{})}); });
     salvarPrefBaixa(l.tipo,{n, forma, gap:n>1&&lista[1]?Math.max(1,_diaNum(lista[1].data)-_diaNum(lista[0].data)):15});
     const falta=r2(l.saldo-tot);
     toast("Baixa registrada: "+l.nome+" · "+fmtBRL(tot)+(lista.length>1?" em "+lista.length+"x ("+lista.map(p=>fmtBRL(p.valor)+" em "+fmtDataBR(p.data)).join(" + ")+")":" em "+fmtDataBR(lista[0].data))+" · "+forma+(taxaB>0?" · + taxa Caju "+fmtBRL(taxaB)+" = "+fmtBRL(r2(tot+taxaB))+" na recarga":"")+(falta>0.009?" · falta "+fmtBRL(falta):" · quitado")); setBaixa(null); };
@@ -5453,7 +5545,7 @@ function PagamentoSalariados({ modo, ini, fim, uni }){
                     {d.extrasVal>0 && L(`Horas extras (${fmtHoras(d.extrasHoras)})`,"+"+fmtBRL(d.extrasVal),"text-emerald-600")}
                     {d.notVal>0 && L("Adicional noturno","+"+fmtBRL(d.notVal),"text-emerald-600")}
                     {d.dsrReflexo>0 && L("DSR sobre extras/noturno","+"+fmtBRL(d.dsrReflexo),"text-emerald-600")}
-                    {d.reposicao>0 && d.modoContab && L(`Gratificação — complemento até o líquido combinado de ${fmtBRL(d.combinadoMes)}${d.combinado!==d.combinadoMes?` (− faltas = ${fmtBRL(d.combinado)})`:""}`,"+"+fmtBRL(d.reposicao),"text-emerald-600","Complemento de "+l.nome)}
+                    {d.reposicao>0 && d.modoContab && L(`Gratificação — complemento até o líquido combinado de ${fmtBRL(d.combinadoMes)}${d.combinado!==d.combinadoMes?` − ${d.faltasQtd} falta(s) × 1/30 = ${fmtBRL(d.combinado)}`:""}`,"+"+fmtBRL(d.reposicao),"text-emerald-600","Complemento de "+l.nome)}
                     {d.reposicao>0 && !d.modoContab && L(`Complemento do salário combinado (${fmtBRL(d.combinado)}${d.combinadoMes!==d.combinado?` = ${fmtBRL(d.combinadoMes)} ÷ 30 × ${d.diasContrato} dias`:""})`,"+"+fmtBRL(d.reposicao),"text-emerald-600","Complemento de "+l.nome)}
                     {d.vt>0 && !d.modoContab && L(`Desconto VT 6% (VT ${d.vtPorDia?`${d.vtDias} dias × ${fmtBRL(d.vtDia)} = `:""}${fmtBRL(d.vt)}, pago à parte)`,"-"+fmtBRL(d.vtDesconto),"text-rose-600")}
                     {d.descVTFaltas>0 && L(`VT de ${d.vtFaltasAnt||d.faltasQtd} falta(s)${d.vtPorDia?" de "+fmtCompetencia(d.vtMesAnt):""}`,"-"+fmtBRL(d.descVTFaltas),"text-rose-600")}
@@ -8496,6 +8588,9 @@ const CLAUSULAS_PJ_PADRAO = [
 // Empresa contratante padrão (cartão CNPJ). Campos salvos no painel têm prioridade; os vazios usam estes valores.
 const EMPRESA_CONTRATANTE_PADRAO = { razao:"MASSIMO CASILLI ASSESSORIA EMPRESARIAL LTDA", cnpj:"08.815.275/0001-95", testemunha1:"Thiago Wilami Pereira Silva", testemunha2:"",
   endereco:"Rua Cristalino Rolim de Freitas, nº 121, Sala 04, Jurubatuba, São Paulo/SP, CEP 04696-310", cidade:"São Paulo/SP", foro:"São Paulo/SP", representante:"Massimo Casilli", avisoPrevio:30 };
+const EMPRESAS_ENV={ principal:null, extras:[] };
+// Empresa (CNPJ) em que o colaborador está registrado: a principal ou outra cadastrada (empresaReg = id)
+const empresaDoColab=(c)=>{ const id=c&&c.empresaReg; const x=id?(EMPRESAS_ENV.extras||[]).find(e=>String(e.id)===String(id)):null; return x ? {razao:x.razao, cnpj:x.cnpj, id:x.id, extra:true} : {...(EMPRESAS_ENV.principal||EMPRESA_CONTRATANTE_PADRAO), id:"", extra:false}; };
 const empresaEfetiva=(e)=>{ const o={...EMPRESA_CONTRATANTE_PADRAO}; Object.entries(e||{}).forEach(([k,v])=>{ if(v!==""&&v!=null) o[k]=v; }); return o; };
 const MODELO_PJ_PADRAO = { titulo:"CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE {{OBJETO}}", intro:"As partes acima qualificadas resolvem celebrar o presente CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE {{OBJETO}}, que se regerá pelas cláusulas e condições abaixo:", clausulas:CLAUSULAS_PJ_PADRAO };
 const ORDINAIS_F=["PRIMEIRA","SEGUNDA","TERCEIRA","QUARTA","QUINTA","SEXTA","SÉTIMA","OITAVA","NONA","DÉCIMA","DÉCIMA PRIMEIRA","DÉCIMA SEGUNDA","DÉCIMA TERCEIRA","DÉCIMA QUARTA","DÉCIMA QUINTA","DÉCIMA SEXTA","DÉCIMA SÉTIMA","DÉCIMA OITAVA","DÉCIMA NONA","VIGÉSIMA","VIGÉSIMA PRIMEIRA","VIGÉSIMA SEGUNDA","VIGÉSIMA TERCEIRA","VIGÉSIMA QUARTA","VIGÉSIMA QUINTA"];
@@ -9548,7 +9643,8 @@ async function pdfDemonstrativoFolha(l, meta){
   nova();
   pg.drawRectangle({x:40,y:772,width:515,height:44,color:verde});
   txt("DEMONSTRATIVO DE APONTAMENTOS E FOLHA",52,798,{bold:true,size:13,cor:L.rgb(1,1,1)});
-  txt((meta.empresa||"")+(meta.unidade?" · "+meta.unidade:""),52,782,{size:9,cor:L.rgb(1,1,1)});
+  const empP=l.empresaReg?empresaDoColab({empresaReg:l.empresaReg}):null;
+  txt((empP?empP.razao+" · CNPJ "+empP.cnpj:(meta.empresa||""))+(meta.unidade?" · "+meta.unidade:""),52,782,{size:9,cor:L.rgb(1,1,1)});
   y=752;
   const hojeD=hojeStr(); const emAndamento=meta.fim && meta.fim>=hojeD && meta.ini<=hojeD;
   const par=[["Colaborador",l.nome],["CPF",l.cpf||"—"],["Cargo",l.cargo||"—"],["Admissão",l.admissao?fmtDataBR(l.admissao):"—"],["Vínculo",l.vinculo==="fixo"?"Freela Fixo (CLT)":l.cltMais?"CLT+ (registrado)":"CLT"],["Período",fmtDataBR(meta.ini)+" a "+fmtDataBR(meta.fim)]];
@@ -9583,7 +9679,7 @@ async function pdfDemonstrativoFolha(l, meta){
   if(l.notVal>0.004) linhaV("Adicional noturno 20% ("+fmtHoras(l.notMin)+")",l.notVal);
   if(l.dsrReflexo>0.004) linhaV("Reflexo das extras no DSR ("+l.diasDSR+" domingos/feriados ÷ "+l.diasUteis+" dias úteis)",l.dsrReflexo);
   if(l.gorjeta) linhaV("Gorjetas",l.gorjeta);
-  if(l.reposicao) linhaV(l.modoContab?"Gratificação (complemento até o líquido combinado de "+fmtBRL(l.combinadoMes)+")":"Reposição (salário combinado)",l.reposicao);
+  if(l.reposicao) linhaV(l.modoContab?"Gratificação (complemento até o líquido combinado de "+fmtBRL(l.combinado)+(l.combinado!==l.combinadoMes?" = "+fmtBRL(l.combinadoMes)+" - "+l.faltasQtd+" falta(s) x 1/30":"")+")":"Reposição (salário combinado)",l.reposicao);
   if(l.descFaltas) linhaV("Faltas ("+l.faltasQtd+" dia(s))",l.descFaltas,true);
   if(l.descDSR) linhaV("DSR perdido ("+l.dsrQtd+")",l.descDSR,true);
   if(l.descAtrasos) linhaV("Atrasos / saídas antecipadas ("+fmtHoras(Math.round((l.atrasosHoras||0)*60))+")",l.descAtrasos,true);
@@ -9592,7 +9688,7 @@ async function pdfDemonstrativoFolha(l, meta){
   if(l.descVTFaltas) linhaV("VT de faltas do mês anterior",l.descVTFaltas,true);
   pg.drawLine({start:{x:40,y:y+8},end:{x:555,y:y+8},thickness:0.6,color:cinza});
   linhaV(emAndamento?"LÍQUIDO ESTIMADO (mês em andamento)":"LÍQUIDO",l.liquido,false,true);
-  if(l.modoContab && l.fgtsMes){ txt("FGTS do mês (informativo, pago pela empresa): "+fmtBRL(l.fgtsMes)+" · base "+fmtBRL(l.inssBase),48,y,{size:8.5,cor:cinza}); y-=13; }
+  if(l.registradoFolha && l.fgtsMes){ txt("FGTS do mês (informativo, pago pela empresa): "+fmtBRL(l.fgtsMes)+" · base "+fmtBRL(l.inssBase),48,y,{size:8.5,cor:cinza}); y-=13; }
   if(l.vt) { txt("Vale-transporte a receber: "+fmtBRL(l.vt)+(l.vtPorDia?" ("+l.vtDias+" dias x "+fmtBRL(l.vtDia)+")":""),48,y,{size:8.5,cor:cinza}); y-=13; }
   txt(l.modoContab?"CLT+: hora extra 60%/100%, hora = salário ÷ 220, INSS tabela 2026 e gratificação até o combinado (mesmo cálculo da folha da contabilidade).":"Valores para conferência dos apontamentos. Encargos e impostos (INSS, IRRF) são calculados pela contabilidade.",40,48,{size:7.5,cor:cinza});
   txt("Gerado pelo Wilami Ponto & RH em "+new Date().toLocaleString("pt-BR"),40,36,{size:7.5,cor:cinza});
@@ -9693,11 +9789,12 @@ async function planilhaApontamentos(linhas, meta){
     ws.mergeCells(2,1,2,cols.length); ws.getCell("A2").value=`${meta.empresa||""} · ${meta.unidade} · competência ${fmtCompetencia(meta.comp)} (${fmtDataBR(meta.ini)} a ${fmtDataBR(meta.fim)})`; ws.getCell("A2").font={italic:true,color:{argb:"FF64748B"}};
     const h=ws.addRow(cols.map(([t])=>t)); h.eachCell(c=>{ c.font={bold:true,color:{argb:"FFFFFFFF"}}; c.fill={type:"pattern",pattern:"solid",fgColor:{argb:verde}}; c.alignment={horizontal:"center",vertical:"middle",wrapText:true}; }); h.height=30; };
   if(meta.apont){ const wr=wb.addWorksheet("Resumo para a contabilidade");
-    cab(wr,"Apontamentos do mês",[["Colaborador",30],["CPF",16],["Cargo",20],["Horas extras",12],["HE 60% (h)",10],["HE 100% (h)",10],["Faltas sem justificativa",12],["Datas (sem justificativa)",28],["Faltas justificadas",12],["Datas e motivo (justificadas)",34],["Atestados acima de 2 dias",34],["Atrasos (qtd)",10],["Atrasos (total h:mm)",12],["Datas dos atrasos (min)",40]]);
+    cab(wr,"Apontamentos do mês",[["Colaborador",30],["CPF",16],["Empresa (CNPJ)",34],["Cargo",20],["Horas extras",12],["HE 60% (h)",10],["HE 100% (h)",10],["Faltas sem justificativa",12],["Datas (sem justificativa)",28],["Faltas justificadas",12],["Datas e motivo (justificadas)",34],["Atestados acima de 2 dias",34],["Atrasos (qtd)",10],["Atrasos (total h:mm)",12],["Datas dos atrasos (min)",40]]);
     linhas.forEach(l=>{ const a=meta.apont[l.id]; if(!a) return;
-      wr.addRow([l.nome,l.cpf,l.cargo,a.temHE?"Sim":"Não",hhmm(a.he50)||"",hhmm(a.he100)||"",a.faltasInj.length||"",a.faltasInj.map(dm).join(", "),a.faltasJust.length||"",a.faltasJust.map(f=>dm(f.data)+(f.motivo?" ("+f.motivo+")":"")).join("; "),
+      const emp=empresaDoColab({empresaReg:l.empresaReg});
+      wr.addRow([l.nome,l.cpf,emp.razao+" · "+emp.cnpj,l.cargo,a.temHE?"Sim":"Não",hhmm(a.he50)||"",hhmm(a.he100)||"",a.faltasInj.length||"",a.faltasInj.map(dm).join(", "),a.faltasJust.length||"",a.faltasJust.map(f=>dm(f.data)+(f.motivo?" ("+f.motivo+")":"")).join("; "),
         a.atestadosLongos.map(g=>fmtDataBR(g.ini)+" a "+fmtDataBR(g.fim)+" ("+g.dias+" dias)"+(g.obs?" - "+g.obs:"")).join("; "),a.atrasos.length||"",hhmm(a.atrasosMin)||"",a.atrasos.map(x=>dm(x.data)+" "+x.min+"min").join(", ")]).alignment={vertical:"top",wrapText:true}; });
-    wr.addRow([]); wr.addRow(["Horas no formato h:mm. Faltas sem justificativa = dias da escala sem ponto e sem atestado, ou lançadas com desconto. Faltas justificadas = lançadas sem desconto (abonadas). Atestados de até 2 dias não são enviados. Atrasos = entrada depois do horário da escala, acima de "+TOLERANCIA_ATRASO+" min no dia (art. 58 §1º CLT), mais os lançados no dossiê."]).getCell(1).font={italic:true,size:9,color:{argb:"FF64748B"}}; }
+    wr.addRow([]); wr.addRow(["Horas no formato h:mm. Faltas sem justificativa = dias da escala sem ponto e sem atestado, ou lançadas com desconto. Faltas justificadas = lançadas sem desconto (abonadas). Atestados de até 2 dias não são enviados. Atrasos = entrada depois e saída antes do horário da escala, acima de "+TOLERANCIA_ATRASO+" min somados no dia (art. 58 §1º CLT), mais os lançados no dossiê."]).getCell(1).font={italic:true,size:9,color:{argb:"FF64748B"}}; }
   const ws=wb.addWorksheet("Apontamentos");
   cab(ws,"Apontamentos da folha",[["Colaborador",30],["CPF",16],["Cargo",20],["Vínculo",12],["Admissão",12],["Salário base",14],["Dias trabalhados",11],["Faltas",8],["Datas das faltas",26],["DSR perdidos",9],["Atrasos (h)",10],["HE 60% (h)",10],["HE 100% (h)",10],["Adic. noturno (h)",11],["HE noturnas (h)",11],["Gorjetas",12],["VT do mês",12],["Desc. VT faltas mês ant.",13],["Observações",30]]);
   linhas.forEach(l=>{ const obs=[l.extSemanal>0?`inclui ${hhmm(l.extSemanal)} acima de 44h/sem`:"", l.extrasEditado?"valor de extras ajustado manualmente":"", l.reposicao>0?`reposição salário combinado ${fmtBRL(l.reposicao)}`:""].filter(Boolean).join("; ");
