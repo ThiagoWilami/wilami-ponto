@@ -4982,7 +4982,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
       vts.forEach(l=>{ const v=String(pedEd.itens[String(l.pid)]??"").replace(",","."); if(v===""||isNaN(Number(v))) return; const cartao=r2(Number(v)); const tx=taxaDe(l)>0&&cartao>taxaDe(l)?taxaDe(l):0; const vtV=r2(cartao-tx); const x=info(l);
         itens[String(l.pid)]={valor:vtV,cartao,taxa:tx,dias:x.dias,vtDia:x.vtDia,faltas:x.faltasQtd,nome:l.nome};
         if(pedEd.usarComoVT) ajNovo["vt-"+l.pid]=vtV; });
-      salvar(c=>{ const aj2={...c.aj,__pedidoVT:{em:Date.now(),itens,nome:pedEd.nomePedido||""}}; Object.entries(ajNovo).forEach(([k,v])=>{ aj2[k]={...(aj2[k]||{}),valor:String(v)}; }); return {...c,aj:aj2}; });
+      salvar(c=>{ const aj2={...c.aj,__pedidoVT:{em:Date.now(),itens,nome:pedEd.nomePedido||"",fora:(pedEd.sobra||[]).map(x=>({nome:x.nome,cpf:x.cpf||"",valor:r2(x.valor)}))}}; Object.entries(ajNovo).forEach(([k,v])=>{ aj2[k]={...(aj2[k]||{}),valor:String(v)}; }); return {...c,aj:aj2}; });
       setPedEd(null); toast("Pedido Caju salvo: "+Object.keys(itens).length+" pessoa(s) · "+fmtBRL(r2(Object.values(itens).reduce((s2,i)=>s2+i.cartao,0)))+" no cartão"+(pedEd.usarComoVT?" · VT do mês = valor do pedido":"")); };
     const motivoPed=(l)=>{ const p=pedDe(l); if(!p) return ""; const x=info(l); const m=[];
       if(Number(p.dias)!==Number(x.dias)) m.push("dias de escala "+p.dias+" → "+x.dias+" (folga/ajuste na escala do mês)");
@@ -5069,6 +5069,30 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
         <StatCard icon={I.calendar} label="Falta pagar" value={fmtBRL(tot.falta)} tone={tot.falta>0?"amber":"slate"}/>
         <StatCard icon={I.pix} label="Pago a mais" value={fmtBRL(tot.amais)} tone={tot.amais>0?"amber":"slate"}/>
       </div>
+      {pedido && (()=>{ // ---- Conferência: pagamentos de VT registrados × pedido Caju, linha a linha ----
+        const linhasC=vts.map(l=>{ const p=pedDe(l); const cartao=p?r2(p.cartao!=null?p.cartao:(Number(p.valor)||0)+(Number(p.taxa)||0)):null;
+          const taxaPg=r2((l.pagos||[]).reduce((s2,x)=>s2+(Number(x.taxaRecarga)||0),0)); const pagoTot=r2(l.pago+taxaPg);
+          const dif=cartao==null?null:r2(pagoTot-cartao);
+          const st= cartao==null ? (pagoTot>0?"semPedido":"fora") : pagoTot<=0.009 ? "semBaixa" : Math.abs(dif)<0.01 ? "ok" : dif>0 ? "amais" : "menos";
+          return {l,cartao,pagoTot,taxaPg,dif,st}; }).filter(x=>x.st!=="fora");
+        const fora=(pedido.fora||[]);
+        const rot={ok:["Confere","green"],semBaixa:["Sem baixa","amber"],menos:["Baixa menor que o cartão","amber"],amais:["Baixa maior que o cartão","red"],semPedido:["Pago sem estar no pedido","red"]};
+        const div=linhasC.filter(x=>x.st!=="ok"); const totC=r2(linhasC.reduce((s2,x)=>s2+(x.cartao||0),0)), totP=r2(linhasC.reduce((s2,x)=>s2+x.pagoTot,0));
+        return <Card className="p-4 mb-3" aria-label="Conferência VT x pedido">
+          <div className="flex flex-wrap items-center gap-2 mb-2"><div className="font-bold text-slate-800">Conferência: pagamentos de VT × pedido Caju{pedido.nome?" ("+pedido.nome+")":""}</div>
+            <Badge tone={div.length||fora.length?"amber":"green"}>{div.length||fora.length?(div.length+fora.length)+" divergência(s)":"tudo confere"}</Badge>
+            <span className="text-xs text-slate-500 ml-auto">Pedido {fmtBRL(r2(totC+fora.reduce((s2,x)=>s2+(Number(x.valor)||0),0)))} · pagamentos registrados {fmtBRL(totP)} (VT + taxa)</span></div>
+          <div className="overflow-auto"><table className="w-full text-sm"><thead className="text-xs text-slate-500 bg-slate-50"><tr><th className="px-3 py-1.5 text-left">Colaborador</th><th className="px-3 py-1.5 text-right">No pedido (cartão)</th><th className="px-3 py-1.5 text-right">Pago registrado (VT + taxa)</th><th className="px-3 py-1.5 text-right">Diferença</th><th className="px-3 py-1.5 text-left">Situação</th><th/></tr></thead>
+            <tbody className="divide-y divide-slate-50">{[...div,...linhasC.filter(x=>x.st==="ok")].map(x=><tr key={x.l.k} aria-label={"Conferência VT "+x.l.nome} className={x.st==="ok"?"text-slate-500":""}>
+              <td className="px-3 py-1.5 font-semibold text-slate-800">{x.l.nome}</td>
+              <td className="px-3 py-1.5 text-right tabular-nums">{x.cartao==null?"—":fmtBRL(x.cartao)}</td>
+              <td className="px-3 py-1.5 text-right tabular-nums">{fmtBRL(x.pagoTot)}{x.taxaPg>0&&<div className="text-[10px] text-slate-400">VT {fmtBRL(x.l.pago)} + taxa {fmtBRL(x.taxaPg)}</div>}</td>
+              <td className={cx("px-3 py-1.5 text-right tabular-nums font-semibold",x.dif==null||Math.abs(x.dif)<0.01?"text-slate-300":x.dif>0?"text-rose-600":"text-amber-700")}>{x.dif==null?"—":Math.abs(x.dif)<0.01?"—":(x.dif>0?"+":"−")+fmtBRL(Math.abs(x.dif))}</td>
+              <td className="px-3 py-1.5"><Badge tone={rot[x.st][1]}>{rot[x.st][0]}</Badge></td>
+              <td className="px-3 py-1.5 text-right whitespace-nowrap">{(x.st==="semBaixa"||x.st==="menos") && <Btn size="sm" icon={I.check} onClick={()=>abrirBaixa(x.l)}>Dar baixa</Btn>}{(x.st==="amais"||x.st==="semPedido") && x.l.ultimo && <Btn size="sm" variant="ghost" className="text-rose-600" onClick={()=>desfazer(x.l)}>Desfazer último pagamento</Btn>}</td></tr>)}
+              {fora.map((x,i)=><tr key={"fora"+i} aria-label={"Conferência VT fora "+x.nome}><td className="px-3 py-1.5 font-semibold text-slate-800">{x.nome}</td><td className="px-3 py-1.5 text-right tabular-nums">{fmtBRL(x.valor)}</td><td className="px-3 py-1.5 text-right text-slate-300">—</td><td className="px-3 py-1.5 text-right text-rose-600 font-semibold">−{fmtBRL(x.valor)}</td><td className="px-3 py-1.5" colSpan={2}><Badge tone="red">No pedido, sem VT no sistema</Badge> <span className="text-[11px] text-slate-500">confira o VT/dia e a escala no cadastro</span></td></tr>)}</tbody></table></div>
+          <p className="text-[11px] text-slate-400 mt-2">Compara o que foi para o cartão (pedido) com as baixas registradas aqui (VT + taxa do Caju). "Baixa maior": confira se foi lançado duas vezes ou com o valor errado e desfaça; "Baixa menor"/"Sem baixa": dê baixa do restante.</p>
+        </Card>; })()}
       <Card className="overflow-hidden mb-3"><RolagemX><table className="w-full text-sm min-w-[1340px]">
         <thead><tr className="text-left text-xs text-slate-400 border-b border-slate-100">{["","Colaborador","VT/dia","Dias","VT bruto","(−) Faltas mês ant.","(−) Pago a mais ant.","VT do mês","Pedido Caju","Taxa Caju","Total recarga","Já pago","Situação","Vencimento",""].map((h,i)=><th key={i} className={cx(th, i===14&&"sticky right-0 z-10 bg-white")}>{h}</th>)}</tr></thead>
         <tbody className="divide-y divide-slate-50">{vts.map(l=>{ const x=info(l); const ab=abr===l.k; return [
