@@ -323,6 +323,10 @@ const docInline=(v)=> !!(v && typeof v==="object" && typeof v.dados==="string" &
 const semDocsInline=(p)=>{ if(!p||!p.docs) return p; let m=false; const d={};
   for(const k in p.docs){ const v=p.docs[k]; if(docInline(v)){ d[k]={nome:v.nome||"documento",enviando:true}; m=true; } else d[k]=v; } return m?{...p,docs:d}:p; };
 const FOTO_MAX_CHARS=45000;   // ~33 KB: a foto do cadastro fica pequena para caber muita gente na mesma lista
+// Pedido Caju do mês = VT do mês: quem está no pedido e não tem VT ajustado à mão passa a ter o valor do pedido
+function ajComPedido(aj){ const a=aj||{}; const it=(a.__pedidoVT&&a.__pedidoVT.itens)||null; if(!it) return a; let out=a;
+  Object.entries(it).forEach(([pid,p])=>{ const k="vt-"+pid; const cur=(a[k]||{}).valor; if((cur==null||cur==="") && p && Number(p.valor)>0){ if(out===a) out={...a}; out[k]={...(a[k]||{}),valor:String(Math.round(Number(p.valor)*100)/100)}; } });
+  return out; }
 function usePersist(key, initial){
   const [v,setV]=useState(()=>{ try{ const s=localStorage.getItem(tKey(key)); return s!=null?JSON.parse(s):initial; }catch{ return initial; } });
   const [pronto,setPronto]=useState(()=>!window.__WPDB);   // true quando a 1ª leitura do SERVIDOR chegou
@@ -4491,7 +4495,7 @@ function previstoConta(calc, a, credMax){ a=a||{}; const credGrav=a.credito&&Num
 function calcExcessoFonte(k, de, env){ try{
   const m=/^(vt|clt|fixo|conf|pj)-(.+?)(?:#(\d+))?$/.exec(String(k)); if(!m||!/^\d{4}-\d{2}$/.test(String(de||""))) return null; const pref=m[1], id=m[2], np=Number(m[3]||1);
   const [y,mo]=de.split("-").map(Number); const [a,b]=mesDe(y,mo); const nd=(d)=>!!d&&d>=a&&d<=b; const r2=(x)=>Math.round((Number(x)||0)*100)/100;
-  const ajDe=(((env.relFin||{})[de]||{}).aj)||{}; const soma=(arr)=>r2(arr.reduce((s,p)=>s+(Number(p.valor)||0),0));
+  const ajDe=ajComPedido(((env.relFin||{})[de]||{}).aj); const soma=(arr)=>r2(arr.reduce((s,p)=>s+(Number(p.valor)||0),0));
   if(pref==="pj"){ const pj=(env.pjs||[]).find(x=>String(x.id)===id); if(!pj) return null; const pv=pjValorNoPeriodo(pj,a,b); const parc=pjParcelasNoMes(pj,de,pv.total);
     const pagos=((env.pagamentosPJ||{})[id]||[]).filter(p=>pagoNaCompetencia(p,de,nd));
     if(parc.length>1){ const prev=previstoConta(parc[np-1].valor,ajDe[k]).previsto; return r2(soma(pjAlocarPagos(pagos,parc)[np-1]||[])-prev); }
@@ -4540,7 +4544,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
   // ajustes do mês (valor previsto, vencimento, observação, inclusão no relatório) e lançamentos manuais
   const chave=ymRef;
   const cfg=(relFin||{})[chave] || (relFin||{})[(ini||"")+"|"+(fim||"")+"|todas"] || {};
-  const aj=cfg.aj||{}; const manuais=cfg.manuais||[];
+  const aj=ajComPedido(cfg.aj); const manuais=cfg.manuais||[];
   const salvar=(fn)=>setRelFin(prev=>{ const c=(prev||{})[chave] || (prev||{})[(ini||"")+"|"+(fim||"")+"|todas"] || {}; return {...(prev||{}),[chave]:fn({aj:c.aj||{},manuais:c.manuais||[]})}; });
   const setAj=(k,campo,v)=>salvar(c=>({...c,aj:{...c.aj,[k]:{...(c.aj[k]||{}),[campo]:v}}}));
   const podeSigilo=!acesso||acesso.podeSigilo;
@@ -4970,13 +4974,15 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
     // ---- Pedido Caju: valores que foram para o cartão (lidos do PDF ou digitados) ----
     const normN=(t)=>normTxt(String(t||"")).replace(/[^a-z ]/g,"").trim().split(/\s+/).filter(w=>w.length>2);
     const casaNome=(a,b)=>{ const x=normN(a), y=normN(b); if(!x.length||!y.length) return false; return x[0]===y[0] && (x[x.length-1]===y[y.length-1] || x.filter(w=>y.includes(w)).length>=2); };
-    const novoPedEd=()=>{ const it={}; vts.forEach(l=>{ const p=pedDe(l); it[String(l.pid)]=String(p&&p.cartao!=null?p.cartao:(p?r2((Number(p.valor)||0)+taxaDe(l)):comTaxa(l))); }); return {itens:it, usarComoVT:true, lidos:null, sobra:[], msg:"", feitoEm:(pedido&&pedido.feitoEm)||""}; };
+    const novoPedEd=()=>{ const it={}; vts.forEach(l=>{ const p=pedDe(l); it[String(l.pid)]=String(p?cartaoDe(l):comTaxa(l)); }); return {itens:it, usarComoVT:true, lidos:null, sobra:[], msg:"", feitoEm:(pedido&&pedido.feitoEm)||""}; };
     const abrirPedEd=()=>setPedEd(novoPedEd());
     const enviarPdfPedido=(file)=>{ if(!file) return; const b0=novoPedEd(); setPedEd(b0); lerPdfPed(file,b0); };
-    const cartaoDe=(l)=>{ const p=pedDe(l); return p ? r2(p.cartao!=null?Number(p.cartao):(Number(p.valor)||0)+(Number(p.taxa)||0)) : null; };
+    // taxa do pedido: pedidos antigos (guardados antes de existir o campo) não têm "taxa" → usa a taxa do Caju configurada
+    const taxaPed=(p)=> !p ? 0 : p.taxa!=null ? r2(Number(p.taxa)||0) : ((Number(p.valor)||0)>0 ? taxaUn : 0);
+    const cartaoDe=(l)=>{ const p=pedDe(l); return p ? r2(p.cartao!=null?Number(p.cartao):(Number(p.valor)||0)+taxaPed(p)) : null; };
     // Um clique: registra como pago exatamente o que foi para o cartão Caju (só o que ainda falta de cada pessoa)
     const baixaTodosPedido=()=>{ const dataPg=(pedido&&pedido.feitoEm)||hoje; const alvo=[];
-      vts.forEach(l=>{ const p=pedDe(l); if(!p) return; const falta=r2((Number(p.valor)||0)-l.pago); const taxaJa=(l.pagos||[]).some(x=>Number(x.taxaRecarga)>0); const tx=!taxaJa?r2(Number(p.taxa)||0):0;
+      vts.forEach(l=>{ const p=pedDe(l); if(!p) return; const falta=r2((Number(p.valor)||0)-l.pago); const taxaJa=(l.pagos||[]).some(x=>Number(x.taxaRecarga)>0); const tx=!taxaJa?taxaPed(p):0;
         if(falta>0.009) alvo.push({l,falta:Math.max(0,falta),tx}); });
       if(!alvo.length){ toast("Todos já estão com a baixa igual ao cartão Caju."); return; }
       const totA=r2(alvo.reduce((s2,a)=>s2+a.falta+a.tx,0));
@@ -5097,7 +5103,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
         <StatCard icon={I.pix} label="Pago a mais" value={fmtBRL(tot.amais)} tone={tot.amais>0?"amber":"slate"}/>
       </div>
       {pedido && (()=>{ // ---- Conferência: pagamentos de VT registrados × pedido Caju, linha a linha ----
-        const linhasC=vts.map(l=>{ const p=pedDe(l); const cartao=p?r2(p.cartao!=null?p.cartao:(Number(p.valor)||0)+(Number(p.taxa)||0)):null;
+        const linhasC=vts.map(l=>{ const p=pedDe(l); const cartao=cartaoDe(l);
           const taxaPg=r2((l.pagos||[]).reduce((s2,x)=>s2+(Number(x.taxaRecarga)||0),0)); const pagoTot=r2(l.pago+taxaPg);
           const dif=cartao==null?null:r2(pagoTot-cartao);
           const st= cartao==null ? (pagoTot>0?"semPedido":"fora") : pagoTot<=0.009 ? "semBaixa" : Math.abs(dif)<0.01 ? "ok" : dif>0 ? "amais" : "menos";
@@ -5331,7 +5337,7 @@ function AbaRescisoes({uni, irContas}){
     const prazo=somaDiasStr(c.demissao.data,10);
     // desconto do que foi pago a mais no mês anterior: salário/VT não descontado (auto) + "descontar no próximo mês" já lançado para este mês
     const descAnt=r2((pa.auto||0)+(pa.credSal||0));
-    if(vtInfo){ const ajVT=((((relFin||{})[ym]||{}).aj||{})["vt-"+c.id]||{}).valor; const vtEd=ajVT!=null&&ajVT!==""; if(vtEd) vtInfo.prev=r2(ajVT);
+    if(vtInfo){ const ajVT=(ajComPedido(((relFin||{})[ym]||{}).aj)["vt-"+c.id]||{}).valor; const vtEd=ajVT!=null&&ajVT!==""; if(vtEd) vtInfo.prev=r2(ajVT);
       vtInfo.cred=vtEd?0:(pa.credVT||0); vtInfo.credDe=pa.de;
       vtInfo.pago=r2((pagamentosCLT[String(c.id)]||[]).filter(p=>p.tipo==="vt"&&p.comp===ym).reduce((s2,p)=>s2+(Number(p.valor)||0),0)); vtInfo.saldo=r2(vtInfo.prev-vtInfo.cred-vtInfo.pago); }
     const liqAj=r2(liquido-descAnt);
