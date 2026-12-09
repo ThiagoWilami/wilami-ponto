@@ -1603,13 +1603,17 @@ function StoreProvider({children}) {
   // Gera a escala fixa de um CLT, na SUA casa, a partir do DIA DE FOLGA escolhido pelo gerente.
   // A folga se repete toda semana nesse dia (6x1 = 1 folga; 5x2/6x2 = 2 folgas a partir do dia base).
   // soFaltantes=true → só adiciona nos dias ainda vazios (nunca sobrescreve edições do gerente).
-  const gerarEscalaFixa=(pid,escalaTipo,unidadeId,soFaltantes,folgaDia,tipo="clt",turnoFixo=null)=>{
+  const gerarEscalaFixa=(pid,escalaTipo,unidadeId,soFaltantes,folgaDia,tipo="clt",turnoFixo=null,tirarDeOutras=false)=>{
     const nFolgas = (escalaTipo==="5x2"||escalaTipo==="6x2") ? 2 : (escalaTipo==="12x36" ? 0 : 1);
     const lista = Array.isArray(folgaDia) ? folgaDia.map(Number) : null;
     const base = (lista || folgaDia==null) ? null : ((folgaDia%7)+7)%7;
     const ehFolgaDia=(d)=>folgaPadraoDia(escalaTipo, lista||base, d);
+    const euTipo=(a)=>String(a.pid)===String(pid) && (tipo==="pj" ? a.tipo==="pj" : a.tipo!=="pj");
     setEscala(prev=>{
-      const n={...prev}; if(!n[unidadeId]) n[unidadeId]=escalaVaziaUnidade(); else n[unidadeId]={...n[unidadeId]};
+      const n={...prev};
+      // trocou de casa: sai da escala semanal das outras casas na MESMA gravação (não se atropela com a inclusão)
+      if(tirarDeOutras) Object.keys(n).forEach(uid=>{ if(String(uid)===String(unidadeId)) return; const u={...(n[uid]||{})}; let m=false; Object.keys(u).forEach(d=>{ const arr=u[d]||[]; if(arr.some(euTipo)){ u[d]=arr.filter(a=>!euTipo(a)); m=true; } }); if(m) n[uid]=u; });
+      if(!n[unidadeId]) n[unidadeId]=escalaVaziaUnidade(); else n[unidadeId]={...n[unidadeId]};
       for(let d=0;d<7;d++){
         const jaTemDia=(n[unidadeId][d]||[]).some(a=>String(a.pid)===String(pid)&&(a.tipo==="pj")===(tipo==="pj"));
         if(soFaltantes && jaTemDia) continue;   // respeita o que o gerente já definiu nesse dia
@@ -1618,7 +1622,9 @@ function StoreProvider({children}) {
     });
     // Dias que já têm ajuste por data (de hoje em diante) não leem o padrão semanal → inclui a pessoa neles também.
     const hj=hojeStr();
-    setEscalaOv(prev=>{ const u=prev&&prev[unidadeId]; if(!u) return prev; let mudou=false; const nu={...u};
+    setEscalaOv(prev0=>{ let prev=prev0;
+      if(tirarDeOutras && prev){ let m=false; const n={...prev}; Object.keys(n).forEach(uid=>{ if(String(uid)===String(unidadeId)) return; const u={...(n[uid]||{})}; let mu=false; Object.keys(u).forEach(ds=>{ if(ds<hj) return; const arr=u[ds]||[]; if(arr.some(euTipo)){ u[ds]=arr.filter(a=>!euTipo(a)); mu=true; } }); if(mu){ n[uid]=u; m=true; } }); if(m) prev=n; }
+      const u=prev&&prev[unidadeId]; if(!u) return prev; let mudou=prev!==prev0; const nu={...u};
       Object.keys(u).forEach(ds=>{ if(ds<hj) return; const arr=u[ds]||[]; const d=wdDe(ds); const eu=(a)=>String(a.pid)===String(pid)&&a.tipo===tipo;
         if(arr.some(eu)){
           // padrão novo (ex.: folga mudou de domingo para segunda): reaplica nas datas futuras já abertas,
@@ -1688,15 +1694,25 @@ function StoreProvider({children}) {
     const dif=(a)=> a.turno==="folga" ? false : (a.h!==H || a.turno!==turnoDaHora(c.horaEntrada));
     if(Object.values(escala||{}).some(u=>Object.values(u||{}).some(arr=>(arr||[]).some(a=>eu(a)&&dif(a))))) return true;
     const hj=hojeStr(); return Object.values(escalaOv||{}).some(u=>Object.entries(u||{}).some(([ds,arr])=>ds>=hj && (arr||[]).some(a=>eu(a)&&dif(a)))); };
+  // escala da pessoa em outra casa que não a do cadastro (ex.: trocou de GARDEN para PARK)? → move a escala de hoje em diante
+  const casaDivergente=(c)=>{ if(!c||c.unidade==null||c.unidade==="todas") return false; const eu=(a)=>String(a.pid)===String(c.id)&&a.tipo==="clt";
+    const hj=hojeStr(); const fora=(uid)=>String(uid)!==String(c.unidade);
+    return Object.entries(escala||{}).some(([uid,u])=>fora(uid)&&Object.values(u||{}).some(arr=>(arr||[]).some(eu)))
+      || Object.entries(escalaOv||{}).some(([uid,u])=>fora(uid)&&Object.entries(u||{}).some(([ds,arr])=>ds>=hj&&(arr||[]).some(eu))); };
+  const moverCasaSeMudou=(ant,c)=>{ const mudou=(ant && String(ant.unidade??"")!==String(c.unidade??"")) || casaDivergente(c);
+    if(!mudou || c.unidade==null || c.unidade==="todas" || c.vinculo==="confianca") return false;
+    return true; };   // gerarEscalaFixa(..., tirarDeOutras=true) tira da casa antiga (de hoje em diante; o histórico fica)
   const horarioMudou=(ant,c)=> !!(c.horaEntrada && c.horaSaida) && (!ant || ant.horaEntrada!==c.horaEntrada || ant.horaSaida!==c.horaSaida);
   const salvarClt=(c)=>{
     if(ehAuto(c.id)){ const ant=cadAuto.find(x=>x.id===c.id); cadOps.update(c._docId||docIdDe(c.id), semDocsInline(c)); subirDocsInline("clt",c);
-      const regen=ant && ((ant.grupoFolga||"")!==(c.grupoFolga||"") || String(ant.folgaDias||"")!==String(c.folgaDias||"") || String(ant.folgaDia??"")!==String(c.folgaDia??"") || (ant.escala||"")!==(c.escala||"") || padraoDivergente(c)) && c.unidade!=null && c.admissao;
-      if(regen){ const tu=c.horaEntrada?turnoDaHora(c.horaEntrada):(GRUPO_FOLGA.turno[chaveVig("clt",c.id)]||null); gerarEscalaFixa(c.id, c.escala||"6x1", c.unidade, false, folgaRefDe(c), "clt", tu); if((ant.grupoFolga||"")!==(c.grupoFolga||"")) liberarRodizioFuturo(c.id,"clt"); }
+      const moveu=moverCasaSeMudou(ant,c);
+      const regen=ant && (moveu || (ant.grupoFolga||"")!==(c.grupoFolga||"") || String(ant.folgaDias||"")!==String(c.folgaDias||"") || String(ant.folgaDia??"")!==String(c.folgaDia??"") || (ant.escala||"")!==(c.escala||"") || padraoDivergente(c)) && c.unidade!=null && c.admissao;
+      if(regen){ const tu=c.horaEntrada?turnoDaHora(c.horaEntrada):(GRUPO_FOLGA.turno[chaveVig("clt",c.id)]||null); gerarEscalaFixa(c.id, c.escala||"6x1", c.unidade, false, folgaRefDe(c), "clt", tu, moveu); if((ant.grupoFolga||"")!==(c.grupoFolga||"")) liberarRodizioFuturo(c.id,"clt"); }
       if(c.horaEntrada && c.horaSaida && (regen || horarioMudou(ant,c) || horarioDivergente(c))) aplicarHorarioEscala(c.id,"clt",c.horaEntrada,c.horaSaida,true); return; }
     if(c.id){ const ant=cltsBase.find(x=>x.id===c.id); setClts(prev=>prev.map(x=>x.id===c.id?{...x,...semDocsInline(c)}:x)); subirDocsInline("clt",c);
-      const regen=ant && ((ant.grupoFolga||"")!==(c.grupoFolga||"") || String(ant.folgaDias||"")!==String(c.folgaDias||"") || String(ant.folgaDia??"")!==String(c.folgaDia??"") || (ant.escala||"")!==(c.escala||"") || padraoDivergente(c)) && c.vinculo!=="confianca" && c.unidade!=null;
-      if(regen){ const tu=c.horaEntrada?turnoDaHora(c.horaEntrada):(GRUPO_FOLGA.turno[chaveVig("clt",c.id)]||null); gerarEscalaFixa(c.id, c.escala||"6x1", c.unidade, false, folgaRefDe(c), "clt", tu); if((ant.grupoFolga||"")!==(c.grupoFolga||"")) liberarRodizioFuturo(c.id,"clt"); }
+      const moveu=moverCasaSeMudou(ant,c);
+      const regen=ant && (moveu || (ant.grupoFolga||"")!==(c.grupoFolga||"") || String(ant.folgaDias||"")!==String(c.folgaDias||"") || String(ant.folgaDia??"")!==String(c.folgaDia??"") || (ant.escala||"")!==(c.escala||"") || padraoDivergente(c)) && c.vinculo!=="confianca" && c.unidade!=null;
+      if(regen){ const tu=c.horaEntrada?turnoDaHora(c.horaEntrada):(GRUPO_FOLGA.turno[chaveVig("clt",c.id)]||null); gerarEscalaFixa(c.id, c.escala||"6x1", c.unidade, false, folgaRefDe(c), "clt", tu, moveu); if((ant.grupoFolga||"")!==(c.grupoFolga||"")) liberarRodizioFuturo(c.id,"clt"); }
       if(c.vinculo!=="confianca" && c.horaEntrada && c.horaSaida && (regen || horarioMudou(ant,c) || horarioDivergente(c))) aplicarHorarioEscala(c.id,"clt",c.horaEntrada,c.horaSaida,true); }
     else { const base={...c,extras:"0h00",atrasos:"0h00",docs:c.docs||{},status:"ativo"};   // "banco" é o NOME do banco (não o banco de horas)
       let novoId;
