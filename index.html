@@ -1529,7 +1529,20 @@ function StoreProvider({children}) {
   const [freeMigr,setFreeMigr]=usePersist("freeMigr",0);               // migração: tira freela do padrão semanal (1x)
   const [registrosLocal,setRegistrosLocal]=usePersist("registros",[]);  // fallback sem banco
   const [regPub,regPubOps]=useRegistrosPub();                           // feed ao vivo (coleção pública)
-  const registros = window.__WPDB ? regPub : registrosLocal;            // banco central quando disponível
+  const registrosOrig = window.__WPDB ? regPub : registrosLocal;        // banco central quando disponível
+  // Correções do gestor (Ajustes de ponto): a batida ORIGINAL fica gravada como foi (Portaria 671); a correção
+  // (novo horário/tipo, ou "desconsiderar") fica à parte e vale para espelho, folha, faltas e VT.
+  const [pontoCorr,setPontoCorr]=usePersist("pontoCorrecoes",{});
+  const registros=useMemo(()=>{ const cor=pontoCorr||{}; if(!Object.keys(cor).length) return registrosOrig;
+    const out=[]; (registrosOrig||[]).forEach(r=>{ const k=r&&(r._docId||r.id); const c=k!=null?cor[k]:null; if(!c){ out.push(r); return; }
+      if(c.removido) return;
+      const [hh,mm]=String(c.hora||String(r.hora||"").slice(0,5)).split(":").map(Number); const ds=r.data||r.dia;
+      const [y,mo,d]=String(ds||"").split("-").map(Number); const min=(hh||0)*60+(mm||0);
+      out.push({...r, acao:c.acao||r.acao, hora:String(hh).padStart(2,"0")+":"+String(mm||0).padStart(2,"0")+":00", min,
+        ts:(y&&mo&&d)?new Date(y,mo-1,d,hh||0,mm||0).getTime():r.ts, ajuste:true, corrigidoGestor:true, horaOriginal:r.hora, acaoOriginal:r.acao, obsGestor:c.obs||"Corrigido pelo gestor"}); });
+    return out; },[registrosOrig,pontoCorr]);
+  const corrigirRegistro=(docId,patch)=>{ const user=window.__WPAUTH&&window.__WPAUTH.currentUser;
+    setPontoCorr(prev=>{ const o={...(prev||{})}; if(!patch) delete o[docId]; else o[docId]={...patch, por:(user&&user.email)||"", em:Date.now()}; return o; }); };
   const [pontoHist,setPontoHist]=usePersist("pontoHist",INIT_PONTOHIST);// histórico p/ apuração
   const [cargosFreela,setCargosFreela]=usePersist("cargos",INIT_CARGOS_FREELA);
   const [dossie,setDossie]=usePersist("dossie",{});          // { "clt-1": {faltas:[],feedbacks:[]} }
@@ -1961,7 +1974,7 @@ function StoreProvider({children}) {
   const registrosVis = casaRestrita!=null ? registros.filter(r=>_nomesVis.has(r.nome)) : registros;
 
   const value={ unidades:unidadesVis,salvarUnidade,excluirUnidade, clts:cltsVis,freelas:freelasVis,freelasComPagamentos:freelasPagVis,salvarClt,salvarFreela,excluirColab,cadastrarPublico, anexarDoc,
-    escala,setEscala, escalaOv,setEscalaOv, registros:registrosVis,addRegistro, garantirRegistros, pontoHist, freelancerEscaladoHoje, valorFreela, setFreelaAjuste, cltExtraAjuste,setCltExtra, gorjetasCLT,setGorjetaCLT, pagamentosFreela,addPagamentoFreela,removePagamentoFreela, pagamentosCLT,addPagamentoCLT,removePagamentoCLT, faltaDescontoDesde,setFaltaDescontoDesde, feriadosExtras,setFeriadosExtras, vtDiaPagamento,setVtDiaPagamento, vtTaxaRecarga,setVtTaxaRecarga, cmoConfig,setCmoConfig,
+    escala,setEscala, escalaOv,setEscalaOv, registros:registrosVis,registrosOrig,pontoCorr,corrigirRegistro,addRegistro, garantirRegistros, pontoHist, freelancerEscaladoHoje, valorFreela, setFreelaAjuste, cltExtraAjuste,setCltExtra, gorjetasCLT,setGorjetaCLT, pagamentosFreela,addPagamentoFreela,removePagamentoFreela, pagamentosCLT,addPagamentoCLT,removePagamentoCLT, faltaDescontoDesde,setFaltaDescontoDesde, feriadosExtras,setFeriadosExtras, vtDiaPagamento,setVtDiaPagamento, vtTaxaRecarga,setVtTaxaRecarga, cmoConfig,setCmoConfig,
     cargosFreela,salvarCargoFreela,excluirCargoFreela, atestados,enviarAtestado,resolverAtestado, ajustes,enviarAjuste,resolverAjuste,
     dossie,getDossie,addFalta,addFeedback,addAnexo, perfil,setPerfil, perms,setPerms, can, envContab,setEnvContab, apontContab,setApontContab, contabCfg,setContabCfg, finCfg,setFinCfg, pcmso,setPcmso, cadastrosRS, cadOpsRS:cadOps, criarFreela, escalarNaData, tirarDaData,
     clientes,clienteAtivo,tenantAtual,criarCliente,trocarCliente,
@@ -10923,9 +10936,12 @@ class ErroTela extends React.Component{
    (entrada, início e fim da pausa, saída) com a marca "lancadoGestor" — iguais às do quiosque para a apuração,
    mas SÓ em dias passados e SÓ onde a pessoa ainda não tem nenhuma batida. Não mexe no quiosque nem em pontos reais. */
 function LancarDiasSemPonto(){
-  const { clts, unidades, registros, addRegistro, escala, escalaOv, garantirRegistros, addFalta, getDossie, salvarClt } = useStore();
+  const { clts, unidades, registros, registrosOrig, pontoCorr, corrigirRegistro, addRegistro, escala, escalaOv, garantirRegistros, addFalta, getDossie, salvarClt } = useStore();
   const toast=useContext(ToastCtx);
   const hoje=hojeStr();
+  const [edDia,setEdDia]=useState(null);           // dia com ponto aberto para corrigir/incluir batidas
+  const [novaB,setNovaB]=useState({acao:"Fim intervalo",hora:"13:00"});
+  const [edits,setEdits]=useState({});             // docId → {acao,hora} em edição
   const _pre=useRef(window.__wpLancar||null); if(window.__wpLancar) window.__wpLancar=null;   // aberto a partir da aba Rescisões
   const ymPadrao=(()=>{ const [y,m,d]=hoje.split("-").map(Number); if(d>10) return hoje.slice(0,7); return m===1?(y-1)+"-12":y+"-"+String(m-1).padStart(2,"0"); })();
   const [ym,setYm]=useState((_pre.current&&_pre.current.ym)||ymPadrao);
@@ -10944,7 +10960,10 @@ function LancarDiasSemPonto(){
     const e=p.horaEntrada||"08:00", sa=p.horaSaida||toHH(toMin(e)+9*60); const meio=toMin(e)+Math.max(60,Math.floor(((toMin(sa)-toMin(e)+1440)%1440)/2)-30);
     const meioDia = toMin(e)<=11*60 && toMin(sa)>=14*60; setH({ent:e, pi:meioDia?"12:00":toHH(meio), pf:meioDia?"13:00":toHH(meio+60), sai:sa}); };
   useEffect(()=>{ if(_pre.current && _pre.current.pid!=null) escolher(String(_pre.current.pid)); },[]); // eslint-disable-line
-  const doDia=(ds)=> c ? (registros||[]).filter(r=>(r.data===ds||r.dia===ds) && ((r.pid!=null&&String(r.pid)===String(c.id))||(c.cpf&&r.cpf&&soDigitos(r.cpf)===soDigitos(c.cpf))||r.nome===c.nome)) : [];
+  const ehDele=(r)=> c && ((r.pid!=null&&String(r.pid)===String(c.id))||(c.cpf&&r.cpf&&soDigitos(r.cpf)===soDigitos(c.cpf))||r.nome===c.nome);
+  const doDia=(ds)=> c ? (registros||[]).filter(r=>(r.data===ds||r.dia===ds) && ehDele(r)) : [];
+  // batidas ORIGINAIS do dia (inclui as desconsideradas), para a tela de correção
+  const origDoDia=(ds)=> c ? (registrosOrig||registros||[]).filter(r=>(r.data===ds||r.dia===ds) && ehDele(r)).sort((a,b)=>String(a.hora||"").localeCompare(String(b.hora||""))) : [];
   const naEscala=(ds)=>{ if(!c||c.unidade==null) return false; const a=diaEscala(escala,escalaOv,c.unidade,ds,wdDe(ds)).find(x=>String(x.pid)===String(c.id)&&x.tipo==="clt"); return !!(a&&a.turno!=="folga"); };
   const dias=datasEntre(ini,fim).map(ds=>{ const motivo= ds>=hoje ? "futuro" : (c&&c.admissao&&ds<c.admissao) ? "antes" : (c&&c.fimContrato&&ds>c.fimContrato) ? "depois" : doDia(ds).length ? "ponto" : "";
     return { ds, wd:wdDe(ds), motivo, esc:naEscala(ds) }; });
@@ -10986,8 +11005,8 @@ function LancarDiasSemPonto(){
   const primeiroWd=wdDe(ini);
   const lancadosGestor=c ? (registros||[]).filter(r=>r.lancadoGestor && String(r.pid)===String(c.id) && r.data>=ini && r.data<=fim && r.acao==="Entrada").length : 0;
   return <Card className="p-4">
-    <div className="font-bold text-slate-800">Lançar dias trabalhados sem ponto</div>
-    <p className="text-xs text-slate-500 mb-3">Para quem trabalhou e não bateu o ponto. O sistema grava entrada, pausa e saída de cada dia marcado (marcado como “lançado pelo gestor”), e a folha, as faltas e o VT passam a contar esses dias. Só aceita <b>dias passados</b> e dias <b>sem nenhuma batida</b> — nunca altera um ponto real.</p>
+    <div className="font-bold text-slate-800">Lançar dias sem ponto e corrigir batidas</div>
+    <p className="text-xs text-slate-500 mb-3">Para quem trabalhou e não bateu o ponto. O sistema grava entrada, pausa e saída de cada dia marcado (marcado como “lançado pelo gestor”), e a folha, as faltas e o VT passam a contar esses dias. Dias <b>com ponto</b> (em verde): clique para corrigir horário, incluir a batida que faltou ou desconsiderar uma batida errada — a batida original fica guardada.</p>
     <div className="flex flex-wrap items-end gap-2">
       <Field label="Colaborador"><Select value={pid} onChange={e=>escolher(e.target.value)} aria-label="Colaborador sem ponto"><option value="">Escolha…</option>{pessoas.map(p=><option key={p.id} value={p.id}>{p.nome} · {p.vinculo==="fixo"?"Freela Fixo":"CLT"}{p.demissao?" · desligado "+fmtDataBR(p.demissao.data):""}</option>)}</Select></Field>
       <Field label="Mês"><Input type="month" value={ym} onChange={e=>{ if(e.target.value){ setYm(e.target.value); setSel(new Set()); } }} aria-label="Mês dos dias sem ponto"/></Field>
@@ -11012,24 +11031,60 @@ function LancarDiasSemPonto(){
         {WD.map(w=><div key={w} className="text-[10px] font-bold text-slate-400 text-center uppercase">{w}</div>)}
         {Array.from({length:primeiroWd}).map((_,i)=><div key={"v"+i}/>)}
         {dias.map(d=>{ const on=sel.has(d.ds)&&!d.motivo; const podeDobra=d.motivo==="ponto"&&!!(c&&c.demissao); const bloq=!!d.motivo&&!podeDobra; const t=on?tipoDia[d.ds]:null; const dobP=podeDobra&&dobrasSalvas.has(d.ds);
-          return <button key={d.ds} disabled={bloq} onClick={()=>podeDobra?togDobraPonto(d.ds):toggle(d.ds)} aria-label={"Dia "+d.ds} aria-pressed={on}
+          const temPonto=origDoDia(d.ds).length>0 && d.ds<=hoje;
+          return <button key={d.ds} disabled={bloq&&!temPonto} onClick={()=>temPonto?(setEdDia(d.ds),setEdits({})):toggle(d.ds)} aria-label={"Dia "+d.ds} aria-pressed={on||edDia===d.ds}
             title={d.motivo==="ponto"?"Já tem ponto neste dia":d.motivo==="antes"?"Antes da admissão":d.motivo==="futuro"?"Dia futuro":d.motivo==="depois"?"Depois do fim do contrato":(d.esc?"Dia de trabalho na escala":"Folga / fora da escala")}
             className={cx("rounded-lg border px-1 py-1.5 text-center text-sm transition",
               on?(t==="d"?"bg-indigo-600 text-white border-transparent":t==="f"?"bg-rose-500 text-white border-transparent":t==="a"?"bg-sky-500 text-white border-transparent":"grad-brand text-white border-transparent"):
               dobP?"bg-indigo-100 border-indigo-300 text-indigo-800":
-              d.motivo==="ponto"?cx("bg-emerald-50 border-emerald-200 text-emerald-700", podeDobra?"hover:bg-indigo-50":"cursor-not-allowed"):
+              edDia===d.ds?"bg-emerald-600 text-white border-transparent":
+              temPonto?"bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100":
               bloq?"bg-slate-50 border-slate-100 text-slate-300 cursor-not-allowed":
               d.esc?"bg-white border-slate-200 text-slate-800 hover:bg-brand-50":"bg-white border-dashed border-slate-200 text-slate-400 hover:bg-slate-50")}>
             <div className="font-bold leading-none">{Number(d.ds.slice(8))}</div>
-            <div className="text-[9px] mt-0.5 leading-none">{on?(t==="d"?"dobra":t==="f"?"falta":t==="a"?"atestado":"trabalhou"):dobP?"ponto · dobra":d.motivo==="ponto"?"com ponto":d.motivo==="antes"?"antes adm.":d.motivo==="futuro"?"":d.esc?"escala":"folga"}</div>
+            <div className="text-[9px] mt-0.5 leading-none">{on?(t==="d"?"dobra":t==="f"?"falta":t==="a"?"atestado":"trabalhou"):dobP?"ponto · dobra":temPonto?(doDia(d.ds).length%2?"incompleto":"com ponto"):d.motivo==="antes"?"antes adm.":d.motivo==="futuro"?"":d.esc?"escala":"folga"}</div>
           </button>; })}
       </div>
+      {edDia && (()=>{ const lst=origDoDia(edDia); const ACOES=["Entrada","Início intervalo","Fim intervalo","Saída"];
+        const uniNome=(unidades.find(u=>String(u.id)===String(c.unidade))||{}).nome||"";
+        const salvarEd=(r)=>{ const e=edits[(r._docId||r.id)]; if(!e) return; const hOrig=String(r.hora||"").slice(0,5);
+          if(e.acao===r.acao && e.hora===hOrig){ corrigirRegistro((r._docId||r.id),null); toast("Batida voltou ao original"); }
+          else { corrigirRegistro((r._docId||r.id),{acao:e.acao,hora:e.hora,obs:"Corrigido pelo gestor ("+r.acao+" "+hOrig+" → "+e.acao+" "+e.hora+")"}); toast("Batida corrigida: "+e.acao+" às "+e.hora); }
+          setEdits(m=>{ const n={...m}; delete n[(r._docId||r.id)]; return n; }); };
+        const incluir=()=>{ if(!/^\d{2}:\d{2}$/.test(novaB.hora||"")){ toast("Informe o horário"); return; } const [yy,mm,dd]=edDia.split("-").map(Number); const [hh,mi]=novaB.hora.split(":").map(Number);
+          addRegistro({ nome:c.nome, pid:String(c.id), cpf:soDigitos(c.cpf||""), tipo:"clt", acao:novaB.acao, unidade:uniNome, hora:novaB.hora+":00", min:hh*60+mi, data:edDia, dia:edDia,
+            ts:new Date(yy,mm-1,dd,hh,mi).getTime(), geo:false, selfie:false, foto:null, ajuste:true, lancadoGestor:true, obsGestor:"Batida incluída pelo gestor" });
+          toast(novaB.acao+" às "+novaB.hora+" incluída em "+fmtDataBR(edDia)); };
+        return <div className="mt-3 p-3 rounded-xl border border-emerald-200 bg-emerald-50/40" aria-label="Corrigir batidas do dia">
+          <div className="flex flex-wrap items-center gap-2 mb-2"><div className="font-bold text-slate-800">Batidas de {fmtDataBR(edDia)} · {WD[wdDe(edDia)]}</div>
+            {c.demissao && <Btn size="sm" variant="soft" onClick={()=>togDobraPonto(edDia)}>{dobrasSalvas.has(edDia)?"Tirar dobra":"Marcar como dobra"}</Btn>}
+            <div className="flex-1"/><Btn size="sm" variant="ghost" onClick={()=>setEdDia(null)}>Fechar</Btn></div>
+          <table className="w-full text-sm"><thead><tr className="text-left text-[11px] text-slate-400"><th className="py-1">Batida original</th><th>Vale como</th><th>Horário</th><th/></tr></thead>
+            <tbody>{lst.map(r=>{ const cor=(pontoCorr||{})[(r._docId||r.id)]; const hOrig=String(r.hora||"").slice(0,5); const e=edits[(r._docId||r.id)]||{acao:(cor&&cor.acao)||r.acao, hora:(cor&&cor.hora)||hOrig};
+              const mudou=!!edits[(r._docId||r.id)];
+              return <tr key={(r._docId||r.id)||r.id} className={cx("border-t border-emerald-100", cor&&cor.removido&&"opacity-50")} aria-label={"Batida "+r.acao+" "+hOrig}>
+                <td className="py-1.5 pr-2"><div className={cx("font-semibold", (cor)&&"line-through text-slate-400")}>{r.acao} · {hOrig}</div><div className="text-[10px] text-slate-400">{r.lancadoGestor?"lançada pelo gestor":r.ajuste?"ajuste aprovado":"batida no ponto"}{cor?(cor.removido?" · DESCONSIDERADA":" · corrigida"):""}</div></td>
+                <td className="pr-2"><select value={e.acao} disabled={cor&&cor.removido} onChange={ev=>setEdits(m=>({...m,[(r._docId||r.id)]:{...e,acao:ev.target.value}}))} className="px-2 py-1 rounded-lg border border-slate-200 text-sm" aria-label={"Tipo da batida "+hOrig}>{ACOES.map(a=><option key={a}>{a}</option>)}</select></td>
+                <td className="pr-2"><input type="time" value={e.hora} disabled={cor&&cor.removido} onChange={ev=>setEdits(m=>({...m,[(r._docId||r.id)]:{...e,hora:ev.target.value}}))} className="px-2 py-1 rounded-lg border border-slate-200 text-sm" aria-label={"Horário da batida "+hOrig}/></td>
+                <td className="text-right whitespace-nowrap">
+                  {mudou && <Btn size="sm" icon={I.check} onClick={()=>salvarEd(r)}>Salvar</Btn>}
+                  {cor ? <Btn size="sm" variant="ghost" onClick={()=>{ corrigirRegistro((r._docId||r.id),null); toast("Batida voltou ao original"); }}>Voltar ao original</Btn>
+                    : <Btn size="sm" variant="ghost" className="text-rose-600" onClick={()=>{ if(confirm("Desconsiderar a batida "+r.acao+" das "+hOrig+"? (fica guardada, mas não conta no ponto)")) { corrigirRegistro((r._docId||r.id),{removido:true,obs:"Desconsiderada pelo gestor"}); toast("Batida desconsiderada"); } }}>Desconsiderar</Btn>}
+                </td></tr>; })}</tbody></table>
+          <div className="flex flex-wrap items-end gap-2 mt-3 pt-3 border-t border-emerald-100">
+            <span className="text-xs font-semibold text-slate-600 pb-2">Incluir batida que faltou:</span>
+            <select value={novaB.acao} onChange={e=>setNovaB({...novaB,acao:e.target.value})} className="px-2 py-1.5 rounded-lg border border-slate-200 text-sm" aria-label="Tipo da nova batida">{ACOES.map(a=><option key={a}>{a}</option>)}</select>
+            <input type="time" value={novaB.hora} onChange={e=>setNovaB({...novaB,hora:e.target.value})} className="px-2 py-1.5 rounded-lg border border-slate-200 text-sm" aria-label="Horário da nova batida"/>
+            <Btn size="sm" icon={I.plus} onClick={incluir}>Incluir batida</Btn>
+          </div>
+          <p className="text-[11px] text-slate-500 mt-2">A batida original continua guardada (Portaria 671); a correção fica marcada como ajuste do gestor e já vale no espelho, na folha, nas faltas e no VT.</p>
+        </div>; })()}
       <div className="flex flex-wrap items-center gap-3 mt-3">
         <span className="text-sm text-slate-700"><b>{diasSel.length}</b> dia(s) trabalhado(s){nDobras?<> · <b className="text-indigo-700">{nDobras} dobra</b></>:""}{faltasSel.length?<> · <b className="text-rose-600">{faltasSel.length} falta/atestado</b></>:""}</span>
         <div className="flex-1"/>
         <Btn icon={I.check} onClick={lancar} disabled={salvando||!diasSelTodos.length}>{salvando?"Lançando…":"Lançar"}</Btn>
       </div>
-      <p className="text-[11px] text-slate-400 mt-2">Dias em verde já têm ponto e não podem ser alterados aqui. Se a pessoa tiver “Pagamento proporcional (sem ponto)” lançado em Contas do mês, use “Usar cálculo da folha” para valer o cálculo com estes dias.</p>
+      <p className="text-[11px] text-slate-400 mt-2">Dias em verde já têm ponto: clique para corrigir um horário, desconsiderar uma batida errada ou incluir a que faltou (ex.: volta do almoço). Se a pessoa tiver “Pagamento proporcional (sem ponto)” lançado em Contas do mês, use “Usar cálculo da folha” para valer o cálculo com estes dias.</p>
     </>}
   </Card>;
 }
@@ -11101,7 +11156,7 @@ function AjustesPonto(){
   return <div className="fade-in">
     <PageHeader title="Ajustes de ponto" sub="Solicitações de correção e atestados enviados pelos colaboradores · aprovar, ajustar o horário ou recusar"/>
     <div className="inline-flex p-1 bg-slate-100 rounded-xl mb-4">
-      {[["pendente","Pendentes ("+pend.length+")"],["resolvidos","Resolvidos"],["atestados","Atestados"+(atPend?" ("+atPend+")":"")],["lancar","Lançar dias sem ponto"]].map(([k,l])=>
+      {[["pendente","Pendentes ("+pend.length+")"],["resolvidos","Resolvidos"],["atestados","Atestados"+(atPend?" ("+atPend+")":"")],["lancar","Lançar / corrigir ponto"]].map(([k,l])=>
         <button key={k} onClick={()=>setAba(k)} className={cx("px-5 py-2 rounded-lg text-sm font-semibold transition", aba===k?"grad-brand text-white shadow-glow":"text-slate-500 hover:text-slate-700")}>{l}</button>)}
     </div>
     {aba==="pendente" && pend.length>1 && <div className="mb-3 flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-100">
