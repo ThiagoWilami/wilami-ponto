@@ -469,6 +469,10 @@ function normalizarBatidas(regs, diaPassado){
     if(ult && ult.r.acao===o.r.acao && o.s-ult.s<=300) return;   // duplicada
     let r=o.r; const trabalhando=estado==="trab"; const ehUltima=i===ord.length-1;
     if(diaPassado && ehUltima && trabalhando && (r.acao==="Entrada"||r.acao==="Fim intervalo") && ult && o.s-ult.s>=1800) r={...r, acao:"Saída", acaoOrig:r.acao, inferida:true};
+    // última batida do dia (já passado) = "Início intervalo", mas o almoço já tinha sido feito → foi o botão errado na saída
+    if(diaPassado && ehUltima && r.acao==="Início intervalo"){
+      if(estado==="fim") return;   // batida solta depois da saída: não reabre o dia
+      if(trabalhando && out.some(x=>x.r.acao==="Fim intervalo") && ult && o.s-ult.s>=1800) r={...r, acao:"Saída", acaoOrig:r.acao, inferida:true}; }
     if(r.acao==="Entrada"||r.acao==="Fim intervalo") estado="trab"; else if(r.acao==="Início intervalo") estado="pausa"; else if(r.acao==="Saída") estado="fim";
     out.push({r,s:o.s}); });
   return out.map(o=>o.r); }
@@ -4485,11 +4489,12 @@ function Relatorios() {
           const falta=(L_.faltaDatas||[]).includes(ds); const esc=escalado({...c,_t:"clt"},ds); const fer=ehFeriado(ds,feriadosExtras);
           let oc = antes ? "Fora do contrato" : rr.length ? (j.estado==="fim" ? (rr.some(r=>r.lancadoGestor)?"Lançado pelo gestor":rr.some(r=>r.ajuste)?"Com ajuste aprovado":"") : (ds>=hojeStr()?"Em andamento":"Incompleto (sem saída)")) : atest ? "Atestado" : falta ? "FALTA" : fer ? "Feriado" : !esc ? "Folga" : ds>hojeStr() ? "" : "Sem registro";
           if(rr.length&&fer&&!oc) oc="Feriado trabalhado (100%)";
+          if(rr.length&&j.inferida&&j.estado==="fim") oc=(oc?oc+" · ":"")+"Saída no botão errado";
           const dl=(L_.dias||[]).find(x=>x.data===ds); const ext = dl ? ((dl.ext50||0)+(dl.ext100||0)) : 0; const e100 = dl && dl.ext100>0;
           if(i%2===0) pg.drawRectangle({x:M,y:y-3.5,width:W-2*M,height:12.6,color:C.faixa});
           const cor = oc==="FALTA"?C.verm:(oc==="Folga"||oc==="Fora do contrato"||oc==="Feriado")?C.cinza:C.txt;
           txt(fmtDataBR(ds).slice(0,5),X[0],y,{size:7.5,cor}); txt(WD[wdDe(ds)],X[1],y,{size:7.5,cor});
-          if(rr.length){ const pz=j.pausas||[]; txt(hh(j.ent),X[2],y,{size:7.5}); txt(pz[0]?hh(pz[0].ini):"-",X[3],y,{size:7.5}); txt(pz[0]&&pz[pz.length-1].fim!=null?hh(pz[pz.length-1].fim):"-",X[4],y,{size:7.5}); txt(j.sai!=null?hh(j.sai):"-",X[5],y,{size:7.5});
+          if(rr.length){ const pz=j.pausas||[]; txt(hh(j.ent),X[2],y,{size:7.5}); txt(pz[0]?hh(pz[0].ini):"-",X[3],y,{size:7.5}); txt(pz[0]&&pz[0].fim!=null?hh(pz[0].fim):"-",X[4],y,{size:7.5}); txt(j.sai!=null?hh(j.sai):"-",X[5],y,{size:7.5});
             if(j.estado==="fim"){ txt(fmtHoras(Math.round(j.trab/60)),X[6],y,{size:7.5,bold:true}); txt(fmtHoras(Math.round(j.pausa/60)),X[7],y,{size:7.5}); tTrab+=j.trab; tPausa+=j.pausa; nDias++; } else if(ds<hojeStr()) nInc++;
             if(ext>0){ txt(fmtHoras(ext)+(e100?"*":""),X[8],y,{size:7.5,cor:C.amb}); } }
           if(oc==="FALTA") nFaltas++; if(oc==="Atestado") nAtest++; if(oc==="Folga") nFolga++;
@@ -11088,7 +11093,7 @@ function LancarDiasSemPonto(){
               bloq?"bg-slate-50 border-slate-100 text-slate-300 cursor-not-allowed":
               d.esc?"bg-white border-slate-200 text-slate-800 hover:bg-brand-50":"bg-white border-dashed border-slate-200 text-slate-400 hover:bg-slate-50")}>
             <div className="font-bold leading-none">{Number(d.ds.slice(8))}</div>
-            <div className="text-[9px] mt-0.5 leading-none">{on?(t==="d"?"dobra":t==="f"?"falta":t==="a"?"atestado":"trabalhou"):dobP?"ponto · dobra":temPonto?(doDia(d.ds).length%2?"incompleto":"com ponto"):d.motivo==="antes"?"antes adm.":d.motivo==="futuro"?"":d.esc?"escala":"folga"}</div>
+            <div className="text-[9px] mt-0.5 leading-none">{on?(t==="d"?"dobra":t==="f"?"falta":t==="a"?"atestado":"trabalhou"):dobP?"ponto · dobra":temPonto?(d.ds>=hoje?"hoje":(doDia(d.ds).length&&jornadaDoDia(doDia(d.ds),null).estado==="fim"?"com ponto":"incompleto")):d.motivo==="antes"?"antes adm.":d.motivo==="futuro"?"":d.esc?"escala":"folga"}</div>
           </button>; })}
       </div>
       {edDia && (()=>{ const lst=origDoDia(edDia); const ACOES=["Entrada","Início intervalo","Fim intervalo","Saída"];
@@ -11117,6 +11122,13 @@ function LancarDiasSemPonto(){
                   {cor ? <Btn size="sm" variant="ghost" onClick={()=>{ corrigirRegistro((r._docId||r.id),null); toast("Batida voltou ao original"); }}>Voltar ao original</Btn>
                     : <Btn size="sm" variant="ghost" className="text-rose-600" onClick={()=>{ if(confirm("Desconsiderar a batida "+r.acao+" das "+hOrig+"? (fica guardada, mas não conta no ponto)")) { corrigirRegistro((r._docId||r.id),{removido:true,obs:"Desconsiderada pelo gestor"}); toast("Batida desconsiderada"); } }}>Desconsiderar</Btn>}
                 </td></tr>; })}</tbody></table>
+          {(()=>{ const ef=doDia(edDia); if(!ef.length) return <div className="mt-2 text-xs text-slate-500">Sem batidas valendo neste dia.</div>;
+            const passou=edDia<hoje; const nb=passou?normalizarBatidas(ef,true):ef; const j=jornadaDoDia(ef,null);
+            const hm=(r)=>String(r.hora||"").slice(0,5); const ord=[...nb].sort((a,b)=>hm(a).localeCompare(hm(b)));
+            return <div className={cx("mt-3 p-2 rounded-lg text-xs", j.estado==="fim"?"bg-white text-slate-700":"bg-amber-50 text-amber-900")} aria-label="Como fica no espelho">
+              <b>Como fica no espelho:</b> {ord.map((r,i)=><span key={i} className="mr-2">{r.acao} {hm(r)}{r.inferida?<span className="text-amber-700"> (era “{r.acaoOrig}”, lida como saída)</span>:""}</span>)}
+              {" — "}{j.estado==="fim" ? <b className="text-emerald-700">dia completo · {fmtHoras(Math.round(j.trab/60))} trabalhadas, {fmtHoras(Math.round(j.pausa/60))} de pausa</b> : <b>dia INCOMPLETO — falta {j.estado==="pausa"?"o retorno da pausa e a saída":"a saída"}</b>}
+            </div>; })()}
           <div className="flex flex-wrap items-end gap-2 mt-3 pt-3 border-t border-emerald-100">
             <span className="text-xs font-semibold text-slate-600 pb-2">Incluir batida que faltou:</span>
             <select value={novaB.acao} onChange={e=>setNovaB({...novaB,acao:e.target.value})} className="px-2 py-1.5 rounded-lg border border-slate-200 text-sm" aria-label="Tipo da nova batida">{ACOES.map(a=><option key={a}>{a}</option>)}</select>
