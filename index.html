@@ -1438,14 +1438,19 @@ function StoreProvider({children}) {
   // Vencimento PJ: o padrão automático antigo era "dia 5"; a regra da empresa é dia 10 do mês seguinte → ajusta uma vez
   const [migr,setMigr,migrPronto]=usePersist("migracoes",{});
   const cadIds=useMemo(()=>new Set(cadAuto.map(c=>c.id)),[cadAuto]);
-  const doIndice=(tipo)=>(window.__WPAUTH && window.__WPAUTH.currentUser && !window.__WPAUTH.currentUser.isAnonymous) ? [] : Object.values(pontoIdx||{}).filter(x=>x && x.tipo===tipo && !cadIds.has(x.id)).map(x=>({...x,_auto:true,_indice:true}));
+  const doIndice=(tipo)=>{ if(window.__WPAUTH && window.__WPAUTH.currentUser && !window.__WPAUTH.currentUser.isAnonymous) return [];
+    const base=new Set([...(tipo==="clt"?cltsBase:freelasBase)||[]].map(x=>String(x&&x.id)));   // quem já veio da lista principal não duplica
+    return Object.values(pontoIdx||{}).filter(x=>x && x.tipo===tipo && !cadIds.has(x.id) && !base.has(String(x.id))).map(x=>({...x,_auto:true,_indice:true})); };
   useEffect(()=>{
-    if(!cadPronto || !window.__WPDB) return;
+    if(!cadPronto || !cltsPronto || !freelasPronto || !window.__WPDB) return;
     if(window.__WPAUTH && (!window.__WPAUTH.currentUser || window.__WPAUTH.currentUser.isAnonymous)) return;
     let vivo=true;
     (async()=>{ const idx={};
-      for(const c of cadAuto){ if(!c || soDigitos(c.cpf).length!==11 || (c.tipo!=="clt" && c.tipo!=="free")) continue;
-        idx[c.id]=semUndefined({ id:c.id, tipo:c.tipo, nome:c.nome||"", h:await cpfHashPonto(c.cpf), unidade:c.unidade??null, vinculo:c.vinculo||"", cargo:c.cargo||"", setor:c.setor||"",
+      // lista principal (cadastros antigos, "da base") + cadastros individuais: o celular do colaborador, sem login,
+      // não lê a lista principal — sem isto quem é da base recebia "CPF não encontrado" no link do ponto
+      const todos=[...(cltsBase||[]).map(c=>({...c,tipo:"clt"})), ...(freelasBase||[]).map(c=>({...c,tipo:"free"})), ...cadAuto];
+      for(const c of todos){ if(!c || soDigitos(c.cpf).length!==11 || (c.tipo!=="clt" && c.tipo!=="free")) continue;
+        idx[c.tipo+"|"+c.id]=semUndefined({ id:c.id, tipo:c.tipo, nome:c.nome||"", h:await cpfHashPonto(c.cpf), unidade:c.unidade??null, vinculo:c.vinculo||"", cargo:c.cargo||"", setor:c.setor||"",
           status:c.status||"ativo", admissao:c.admissao||"", fimContrato:c.fimContrato||"", origem:c.origem||"", grupoFolga:c.grupoFolga||"", escala:c.escala||"",
           folgaDia:c.folgaDia??null, folgaDias:c.folgaDias||null }); }
       if(!vivo) return; const txt=JSON.stringify(idx);
@@ -1454,7 +1459,7 @@ function StoreProvider({children}) {
       if(idxPublicadoRef.current!==txt){ idxPublicadoRef.current=txt; try{ nCol("pontoIdx").doc("lista").set({v:idx, em:Date.now()}).catch(e=>avisoGravacao("Não foi possível publicar a lista do ponto: "+((e&&e.message)||"erro"))); }catch(e){} }
     })().catch(()=>{});
     return ()=>{ vivo=false; };
-  },[cadPronto, cadAuto]); // eslint-disable-line
+  },[cadPronto, cadAuto, cltsPronto, freelasPronto, cltsBase, freelasBase]); // eslint-disable-line
   const [atestados,atestadosOps]=useAtestados();
   const enviarAtestado=(obj)=>{ if(window.__WPDB) return atestadosOps.add(obj); return Promise.resolve(); };
   const resolverAtestado=(a,patch)=>atestadosOps.update(a,patch);
