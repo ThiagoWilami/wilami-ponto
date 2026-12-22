@@ -568,9 +568,17 @@ function apurarDiaCLT(punches, {folga, feriado}={}){
 // folgaDe(grupo) → true se aquele colaborador estava de FOLGA naquele dia (opcional)
 function apurarHoras(registros, folgaDe){ // agrupa por nome+dia e calcula
   const grupos={};
+  // agrupa por nome+dia; se no mesmo grupo houver CPFs DIFERENTES (homônimos), separa por CPF — nunca soma pessoas diferentes
+  const dg=(x)=>String(x||"").replace(/\D/g,"");
   registros.forEach(r=>{ if(r.min==null) return; const dkey=r.data||r.dia||"hoje"; const k=r.nome+"|"+dkey;
-    (grupos[k]=grupos[k]||{nome:r.nome,tipo:r.tipo,dia:dkey,unidade:r.unidade,punches:[]}).punches.push({acao:r.acao,min:r.min}); });
-  return Object.values(grupos).map(g0=>{ const g=diaJaPassou(g0.dia)?{...g0,punches:normalizarBatidas(g0.punches,true)}:g0; const t=calcTrabalho(g.punches);
+    (grupos[k]=grupos[k]||{nome:r.nome,tipo:r.tipo,dia:dkey,unidade:r.unidade,punches:[],_rs:[]})._rs.push(r); });
+  const lista=[]; Object.values(grupos).forEach(g=>{ const cpfs=[...new Set(g._rs.map(r=>dg(r.cpf)).filter(c=>c.length===11))];
+    const monta=(rs,cpf)=>{ const pids={}; rs.forEach(r=>{ if(r.pid!=null&&r.pid!=="") pids[String(r.pid)]=(pids[String(r.pid)]||0)+1; });
+      const pid=Object.keys(pids).sort((a,b)=>pids[b]-pids[a])[0]; const tipo=(rs.find(r=>r.tipo)||{}).tipo||g.tipo;
+      return {nome:g.nome,tipo,dia:g.dia,unidade:g.unidade,cpf:cpf||"",pid:pid!=null?pid:null,punches:rs.map(r=>({acao:r.acao,min:r.min}))}; };
+    if(cpfs.length<=1){ lista.push(monta(g._rs,cpfs[0])); return; }
+    cpfs.forEach((c,i)=>{ const rs=g._rs.filter(r=>dg(r.cpf)===c || (dg(r.cpf).length!==11 && i===0)); lista.push(monta(rs,c)); }); });
+  return lista.map(g0=>{ const g=diaJaPassou(g0.dia)?{...g0,punches:normalizarBatidas(g0.punches,true)}:g0; const t=calcTrabalho(g.punches);
     const folga = folgaDe ? !!folgaDe(g) : false;
     if(t==null) return {...g,trabalhado:null,extras:0,extras100:0,atraso:0,folga,completo:false};
     return {...g,trabalhado:t,folga,...extrasDe(t,g.tipo,folga),completo:true}; });
@@ -744,8 +752,8 @@ function faltasAutoDe(pessoa, ctx){
   const uid=pessoa.unidade; if(uid==null) return [];
   const cpf=soDigitos(pessoa.cpf||"");
   const casa=(pessoa.id!=null)?String(pessoa.id):null;
-  const teveEntrada=(ds)=> (registros||[]).some(r=> r.acao==="Entrada" && ((r.data===ds)||(r.dia===ds)) && ((r.pid!=null&&String(r.pid)===casa)||(cpf&&r.cpf&&soDigitos(r.cpf)===cpf)||r.nome===pessoa.nome) );
-  const abonado=(ds)=> (atestados||[]).some(a=> atestadoCobre(a,ds) && ((a.pid!=null&&String(a.pid)===casa)||(cpf&&a.cpf&&soDigitos(a.cpf)===cpf)) );
+  const teveEntrada=(ds)=> (registros||[]).some(r=> r.acao==="Entrada" && ((r.data===ds)||(r.dia===ds)) && regEhDa(r,pessoa,pessoa._t||(pessoa.tipo==="free"?"free":"clt")) );
+  const abonado=(ds)=> (atestados||[]).some(a=> atestadoCobre(a,ds) && atEhDa(a,pessoa,pessoa._t||(pessoa.tipo==="free"?"free":"clt")) );
   const dias=[];
   datasEntre(ini,fim).forEach(ds=>{
     if(ds>hoje) return;                                    // dia futuro nunca é falta
@@ -860,7 +868,7 @@ function previstoConf(c, ini, fim){ const sm=Number(c.salario||0); let dc=30, sv
   return { dias:dc, salario:sv, rescisao:rc, total:Math.round((sv+(rc?rc.total:0))*100)/100 }; }
 function calcFolhaLinha(c, ctx){
   const {apurCLT, cltExtraAjuste, ymRef, getDossie, naData, faltasCtx}=ctx; const gorjetasCLT=ctx.gorjetasCLT||{};
-  const meus=apurCLT.filter(x=>x.nome===c.nome);
+  const meus=apurCLT.filter(x=>regEhDa(x,c,"clt"));
   // dia a dia: folga da escala e feriado viram 100%; hora noturna reduzida; extras noturnas
   const fc=faltasCtx||{}; const feriados=ctx.feriados||"";
   const folgaNoDia=(ds)=>{ if(!fc.escala||c.unidade==null) return false; const a=diaEscala(fc.escala,fc.escalaOv,c.unidade,ds,wdDe(ds)).find(x=>String(x.pid)===String(c.id)&&x.tipo==="clt"); return !!(a&&a.turno==="folga"); };
@@ -881,7 +889,7 @@ function calcFolhaLinha(c, ctx){
   const _dm=c.demissao; let porDia=null;
   if(_dm && _dm.data && (c.vinculo==="fixo"||_dm.modo==="simples") && _dm.base!=="mes" && fc.ini && fc.fim && _dm.data>=fc.ini && _dm.data<=fc.fim){
     const di=(c.admissao&&c.admissao>fc.ini)?c.admissao:fc.ini, df=_dm.data; const aj=_dm.ajustes||{};
-    const regsP=(fc.registros||[]).filter(r=>r && r.data && r.data>=di && r.data<=df && ((r.pid!=null&&String(r.pid)===String(c.id)) || (r.nome&&r.nome===c.nome)));
+    const regsP=(fc.registros||[]).filter(r=>r && r.data && r.data>=di && r.data<=df && regEhDa(r,c,"clt"));
     const datasPonto=[...new Set(regsP.map(r=>r.data))].sort();
     const dobras=new Set([...regsP.filter(r=>r.dobra).map(r=>r.data), ...((aj.dobras)||[])]);   // dia lançado/marcado como dobra = 2 diárias
     let fonte="ponto", datas=datasPonto;
@@ -1077,11 +1085,27 @@ const MESES_LONGO=["janeiro","fevereiro","março","abril","maio","junho","julho"
 const fmtCompetencia=(c)=>{ const m=/^(\d{4})-(\d{2})/.exec(String(c||"")); return m? (MESES_LONGO[Number(m[2])-1]+"/"+m[1]) : (c||"—"); };
 const fmtBytes=(n)=>{ n=Number(n)||0; return n<1024? n+" B" : n<1048576? (n/1024).toFixed(0)+" KB" : (n/1048576).toFixed(1)+" MB"; };
 const donoKeyDe=(tipo,id)=> tipo+"-"+id;
+// O arquivo é desta pessoa? Além do número (donoKey), se o arquivo e a pessoa têm CPF, os CPFs precisam bater
+// (cadastros com número repetido nunca veem os documentos um do outro). PJ fica só pela chave (CNPJ x CPF do responsável).
+function arqEhDa(a, key, cpfPessoa){ if(!a || a.donoKey!==key) return false; if(/^pj-/.test(String(key))) return true;
+  const ca=String(a.cpf||"").replace(/\D/g,""), cp=String(cpfPessoa||"").replace(/\D/g,"");
+  return !(ca.length===11 && cp.length===11 && ca!==cp); }
 // CLT+ = registro feito pela contabilidade e contrato assinado (custo com todos os encargos no CMO).
 // Marcação manual no colaborador (registrado true/false); sem marcação, vale "Admissão concluída" na aba Contabilidade.
 const ehCltMais=(c, envContab)=> !c || c.vinculo==="fixo" ? false : c.registrado!=null ? !!c.registrado : !!(envContab && envContab["clt-"+c.id] && envContab["clt-"+c.id].status==="concluido");
 // Normaliza texto p/ comparar nomes (sem acento, maiúsculo, espaços simples)
 const normTxt=(s)=> String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toUpperCase().replace(/[^A-Z0-9 ]/g," ").replace(/\s+/g," ").trim();
+// A batida é desta pessoa? Regra ÚNICA (espelho/PDF, histórico, folha, Ajustes, ponto):
+//  • os dois têm CPF completo → vale o CPF (nunca junta batida de outra pessoa com o mesmo número de cadastro);
+//  • senão, mesmo número de cadastro (e tipo compatível) ou mesmo nome (sem acento/maiúscula).
+function regEhDa(r, p, tipo){ if(!r||!p) return false; const dg=(x)=>String(x||"").replace(/\D/g,"");
+  if(tipo && r.tipo && r.tipo!==tipo && !(tipo==="clt"&&r.tipo==="fixo")) return false;
+  const rc=dg(r.cpf), pc=dg(p.cpf);
+  if(rc.length===11 && pc.length===11) return rc===pc;
+  if(r.pid!=null && String(r.pid)!=="" && String(r.pid)===String(p.id)) return true;
+  return !!(r.nome && p.nome && normTxt(r.nome)===normTxt(p.nome)); }
+// atestado/ajuste enviado pelo colaborador é desta pessoa? (mesma regra; o tipo vem de tipoPessoa)
+function atEhDa(a, p, tipo){ return !!a && regEhDa({...a, tipo:a.tipoPessoa||a.tipo||null}, p, tipo); }
 
 function lerArquivoDataUrl(file){
   return new Promise(function(res,rej){ const rd=new FileReader(); rd.onload=function(){ res(rd.result); }; rd.onerror=function(){ rej(rd.error); }; rd.readAsDataURL(file); });
@@ -1721,7 +1745,10 @@ function StoreProvider({children}) {
     if(!mudou || c.unidade==null || c.unidade==="todas" || c.vinculo==="confianca") return false;
     return true; };   // gerarEscalaFixa(..., tirarDeOutras=true) tira da casa antiga (de hoje em diante; o histórico fica)
   const horarioMudou=(ant,c)=> !!(c.horaEntrada && c.horaSaida) && (!ant || ant.horaEntrada!==c.horaEntrada || ant.horaSaida!==c.horaSaida);
-  const salvarClt=(c)=>{
+  // CPF já usado por OUTRA pessoa ativa? pede confirmação (evita dois cadastros da mesma pessoa / dados misturados)
+  const cpfEmUso=(c,tipo)=>{ const d=soDigitos(c&&c.cpf); if(d.length!==11) return null;
+    return [...clts.map(p=>({p,t:"clt"})),...freelas.map(p=>({p,t:"free"}))].find(x=>soDigitos(x.p.cpf)===d && !(x.t===tipo && String(x.p.id)===String(c.id)) && x.p.status!=="inativo" && !x.p.demissao) || null; };
+  const salvarClt=(c)=>{ const dupl=cpfEmUso(c,"clt"); if(dupl && !window.confirm("O CPF de "+(c.nome||"")+" já está no cadastro de "+dupl.p.nome+" ("+(dupl.t==="clt"?"CLT":"Freelancer")+").\n\nDois cadastros com o mesmo CPF misturam ponto, pagamentos e documentos. Salvar mesmo assim?")) return;
     if(ehAuto(c.id)){ const ant=cadAuto.find(x=>x.id===c.id); cadOps.update(c._docId||docIdDe(c.id), semDocsInline(c)); subirDocsInline("clt",c);
       const moveu=moverCasaSeMudou(ant,c);
       const regen=ant && (moveu || (ant.grupoFolga||"")!==(c.grupoFolga||"") || String(ant.folgaDias||"")!==String(c.folgaDias||"") || String(ant.folgaDia??"")!==String(c.folgaDia??"") || (ant.escala||"")!==(c.escala||"") || padraoDivergente(c)) && c.unidade!=null && c.admissao;
@@ -1740,7 +1767,7 @@ function StoreProvider({children}) {
       if(c.vinculo!=="confianca"){ gerarEscalaFixa(novoId, c.escala||"6x1", c.unidade, false, folgaRefDe(c), "clt", c.horaEntrada?turnoDaHora(c.horaEntrada):null);
         if(c.horaEntrada && c.horaSaida) aplicarHorarioEscala(novoId,"clt",c.horaEntrada,c.horaSaida); } }
   };
-  const salvarFreela=(f)=>{
+  const salvarFreela=(f)=>{ const dupl=cpfEmUso(f,"free"); if(dupl && !window.confirm("O CPF de "+(f.nome||"")+" já está no cadastro de "+dupl.p.nome+" ("+(dupl.t==="clt"?"CLT":"Freelancer")+").\n\nDois cadastros com o mesmo CPF misturam ponto, pagamentos e documentos. Salvar mesmo assim?")) return;
     if(ehAuto(f.id)){ cadOps.update(f._docId||docIdDe(f.id), semDocsInline(f)); subirDocsInline("free",f); return; }
     if(f.id){ setFreelas(prev=>prev.map(x=>x.id===f.id?{...x,...semDocsInline(f)}:x)); subirDocsInline("free",f); }
     else if(window.__WPDB){ novoCadastroIndividual("free",{...f,jornadasHist:[]}); }
@@ -1748,7 +1775,8 @@ function StoreProvider({children}) {
       setFreelas(prev=>[...prev,{...semDocsInline(f),id:prev.some(x=>String(x.id)===String(id))?(prev.reduce((m,x)=>Math.max(m,Number(x.id)||0),100))+1:id,status:"ativo",jornadasHist:[]}]); subirDocsInline("free",{...f,id}); }
   };
   // R&S: candidato em teste vira freelancer (retorna o id) e entra/sai da escala numa data específica
-  const criarFreela=(f)=>{ const id=Math.max(100,...freelasBase.map(x=>Number(x.id)||0))+1; setFreelas(prev=>[...prev,{...f,id,status:"ativo",jornadasHist:[]}]); return id; };
+  // número único: dois aparelhos criando ao mesmo tempo não repetem o número
+  const criarFreela=(f)=>{ const id=Math.max(100, ...freelasBase.map(x=>(Number(x.id)||0)+1), Date.now()); setFreelas(prev=>[...prev,{...f,id,status:"ativo",jornadasHist:[]}]); return id; };
   const escalarNaData=(pid,tipo,uid,ds,turno)=> setEscalaOv(prev=>{ const u={...((prev||{})[uid]||{})};
     const base=u[ds]!=null?u[ds]:(diaEscala(escala,prev,uid,ds,wdDe(ds))||[]);
     if(base.some(a=>String(a.pid)===String(pid)&&a.tipo===tipo&&a.turno===turno)) return prev;
@@ -1846,7 +1874,7 @@ function StoreProvider({children}) {
   const _freelaDias = useMemo(()=>apurarHoras(registros).filter(x=>x.tipo==="free" && (x.punches||[]).some(pp=>pp.acao==="Entrada")),[registros]);
   const freelasComPagamentos = useMemo(()=>freelas.map(f=>{
     const hist=f.jornadasHist||[]; const histDatas=new Set(hist.map(h=>h.data));
-    const novos=_freelaDias.filter(x=>x.nome===f.nome && !histDatas.has(x.dia)).map(x=>({
+    const novos=_freelaDias.filter(x=>regEhDa(x,f,"free") && !histDatas.has(x.dia)).map(x=>({
       data:x.dia, unidade:(unidades.find(u=>u.nome===x.unidade)||{}).id,
       horas: x.trabalhado!=null ? Math.round((x.trabalhado/60)*100)/100 : null, valor:valorFreela(f), _live:true }));
     // Aplica turnos/dobra e edição manual: total da jornada = valor por turno × turnos.
@@ -1867,7 +1895,7 @@ function StoreProvider({children}) {
         // já semeado alguma vez? nunca semeia de novo (não sobrescreve o que o gerente ajustou)
         if(escalaSeed[String(c.id)]) return;
         if(c.origem==="convite" && !c.admissao) return;   // espera o RH definir a data de admissão/início
-        const jaTem=Object.values(escala||{}).some(dias=>Object.values(dias||{}).some(arr=>(arr||[]).some(a=>String(a.pid)===String(c.id))));
+        const jaTem=Object.values(escala||{}).some(dias=>Object.values(dias||{}).some(arr=>(arr||[]).some(a=>String(a.pid)===String(c.id)&&a.tipo!=="free"&&a.tipo!=="pj")));
         const uid=c.unidade||unidades[0]?.id;
         const hr=(c.horaEntrada&&c.horaSaida)?[c.horaEntrada,c.horaSaida]:horarioDoTexto(c.horario);
         if(uid && !jaTem){ gerarEscalaFixa(c.id, c.escala||"6x1", uid, true, folgaRefDe(c), "clt", hr?turnoDaHora(hr[0]):null);   // só dias faltantes
@@ -2509,6 +2537,20 @@ function CardAlertasRH({go}){ const { clts, pagamentosCLT } = useStore(); const 
   return <Card className="p-4 mb-4" aria-label="Alertas de RH"><div className="flex items-center gap-2 mb-1"><Icon d={I.bell} className="w-4 h-4 text-rose-500"/><h3 className="font-bold text-slate-900">Alertas de RH</h3>
     <span className="text-xs text-slate-400">exame periódico (6 meses) · rescisão (10 dias) · fim da experiência</span></div>
     <ListaAlertasRH alertas={alertas} onIr={go}/></Card>; }
+/* ===== Trava contra mistura de dados: cadastros com o MESMO número ou o MESMO CPF =====
+   Número repetido faz pagamentos, dossiê, documentos e escala de uma pessoa aparecerem na outra. */
+function cadastrosDuplicados(clts, freelas){ const out=[]; const dg=(x)=>String(x||"").replace(/\D/g,"");
+  [["CLT",clts||[]],["Freelancer",freelas||[]]].forEach(([rot,lst])=>{ const por={}; lst.forEach(p=>{ if(p&&p.id!=null) (por[String(p.id)]=por[String(p.id)]||[]).push(p); });
+    Object.entries(por).forEach(([id,arr])=>{ if(arr.length>1) out.push({tipo:"numero", rot, id, nomes:arr.map(p=>p.nome)}); }); });
+  const porCpf={}; [...(clts||[]).map(p=>({p,rot:"CLT"})),...(freelas||[]).map(p=>({p,rot:"Freelancer"}))].forEach(x=>{ const c=dg(x.p.cpf); if(c.length!==11||x.p.status==="inativo"||x.p.demissao) return; (porCpf[c]=porCpf[c]||[]).push(x); });
+  Object.entries(porCpf).forEach(([c,arr])=>{ const ids=new Set(arr.map(x=>x.rot+"|"+x.p.id)); if(ids.size>1) out.push({tipo:"cpf", cpf:c, nomes:arr.map(x=>x.p.nome+" ("+x.rot+")")}); });
+  return out; }
+function AvisoCadastrosDuplicados(){ const { clts, freelas } = useStore(); const d=cadastrosDuplicados(clts,freelas); if(!d.length) return null;
+  return <div className="mb-4 p-4 rounded-2xl border-2 border-rose-300 bg-rose-50 text-rose-900 text-sm" role="alert" aria-label="Cadastros duplicados">
+    <div className="font-bold mb-1">Atenção: cadastros duplicados podem misturar dados de colaboradores</div>
+    <ul className="list-disc pl-5 space-y-0.5">{d.map((x,i)=><li key={i}>{x.tipo==="numero" ? <>Mesmo número de cadastro ({x.rot} nº {x.id}): <b>{x.nomes.join(" e ")}</b></> : <>Mesmo CPF ({x.cpf.slice(0,3)}.***.***-{x.cpf.slice(9)}): <b>{x.nomes.join(" e ")}</b></>}</li>)}</ul>
+    <div className="text-xs mt-2">O ponto já é separado pelo CPF, mas pagamentos, dossiê, documentos e escala usam o número do cadastro. Não lance pagamentos para essas pessoas até corrigir — fale com o suporte para separar os cadastros com segurança.</div>
+  </div>; }
 function Dashboard({go}) {
   const { clts, freelas, registros, unidades } = useStore();
   const semana=[{l:"S",v:38},{l:"T",v:42},{l:"Q",v:40},{l:"Q",v:45,hl:true},{l:"S",v:52,hl:true},{l:"S",v:60,hl:true},{l:"D",v:28}];
@@ -2516,6 +2558,7 @@ function Dashboard({go}) {
   const _hojeD=hojeStr();
   const registrosHoje=registros.filter(r=>!r.data || r.data===_hojeD).length; // só as batidas de HOJE
   return <div className="fade-in">
+    <AvisoCadastrosDuplicados/>
     <PageHeader title="Painel geral" sub="Visão consolidada das casas">
       <Btn variant="ghost" icon={I.download}>Exportar</Btn>
       <Btn icon={I.broadcast} onClick={()=>go("ponto")}>Ponto ao vivo</Btn>
@@ -2942,7 +2985,7 @@ function HistoricoPontoDia({ambiente, casa}){
   const atalho=(k)=>{ const d=new Date(); if(k==="ontem") setPer({ini:ontem,fim:ontem}); else if(k==="7"){ setPer({ini:ymd(addDias(d,-7)),fim:ontem}); }
     else if(k==="mes"){ const r=mesAtualRange(); setPer({ini:r.ini,fim:hoje}); } else if(k==="mesant"){ const a=new Date(d.getFullYear(),d.getMonth()-1,1); const [x,y]=mesDe(a.getFullYear(),a.getMonth()+1); setPer({ini:x,fim:y}); } };
   const linhas=useMemo(()=>{ const out=[]; const regsPer=regsTodos.filter(r=>nd(r.data||r.dia));
-    const regsDe=(p,ds)=>regsPer.filter(r=>(r.data||r.dia)===ds && ((r.pid!=null&&String(r.pid)===String(p.id))||(p.cpf&&r.cpf&&soDigitos(r.cpf)===soDigitos(p.cpf))||r.nome===p.nome));
+    const regsDe=(p,ds)=>regsPer.filter(r=>(r.data||r.dia)===ds && regEhDa(r,p,ehFree?"free":"clt"));
     if(!ehFree){
       const ctx={ apurCLT:apurarHoras(regsTodos).filter(x=>x.tipo==="clt"&&x.completo&&nd(x.dia)), cltExtraAjuste:cltExtraAjuste||{}, gorjetasCLT:gorjetasCLT||{}, ymRef:ini.slice(0,7), getDossie, naData:nd,
         faltasCtx:{escala,escalaOv,registros:regsTodos,atestados,ini,fim,hoje,nowMin:0,desde:"0000-00-00"}, feriados:feriadosExtras };
@@ -2951,7 +2994,7 @@ function HistoricoPontoDia({ambiente, casa}){
         datas.forEach(data=>{ if(c.admissao&&data<c.admissao) return; if(c.fimContrato&&data>c.fimContrato) return;
           const rr=regsDe(c,data); const aloc=c.unidade!=null?diaEscala(escala,escalaOv,c.unidade,data,wdDe(data)).find(a=>String(a.pid)===String(c.id)&&a.tipo==="clt"):null;
           const escalado=!!(aloc&&aloc.turno!=="folga"); const ehFolga=!!(aloc&&aloc.turno==="folga");
-          const ehAtest=(atestados||[]).some(a=>atestadoCobre(a,data)&&((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf))))
+          const ehAtest=(atestados||[]).some(a=>atestadoCobre(a,data)&&atEhDa(a,c,"clt"))
             || ((getDossie&&getDossie("clt-"+c.id).faltas)||[]).some(f=>f.tipo==="atestado"&&f.data===data);
           if(!rr.length && !escalado && !ehFolga && !ehAtest) return;
           const casaP=(rr[0]&&rr[0].unidade)||unidadeNome(c.unidade,unidades);
@@ -3068,7 +3111,7 @@ function PontoLive() {
   const [abertoPid,setAbertoPid]=useState(null); // colaborador expandido (ver as 4 batidas do dia)
   const clock=useClock();
   // As 4 batidas do dia de um colaborador (em tempo real), na ordem canônica.
-  const batidasDoDia=(nm)=>{ const meus=registros.filter(r=>r.nome===nm);
+  const batidasDoDia=(nm,a)=>{ const meus=a?regsDe(a):registros.filter(r=>r.nome===nm);
     const acoes = ambiente==="free" ? [["Entrada","Check-in"],["Saída","Checkout"]]
       : [["Entrada","Entrada"],["Início intervalo","Saída p/ almoço"],["Fim intervalo","Retorno do almoço"],["Saída","Saída final"]];
     return acoes.map(([canon,label])=>{ const r=meus.find(x=>x.acao===canon); return {label, hora:r?(r.hora||"").slice(0,5):null}; }); };
@@ -3098,7 +3141,7 @@ function PontoLive() {
   // Casa os registros do dia com a pessoa escalada por pid → CPF → nome (robusto p/ status ao vivo)
   const cpfDe=(pid,tipo)=>{ const p=(tipo==="clt"?clts:freelas).find(x=>x.id===pid); return p?soDigitos(p.cpf):""; };
   const regsDe=(a)=>{ const nm=nome(a.pid,a.tipo); const idS=String(a.pid); const cpf=cpfDe(a.pid,a.tipo);
-    return registros.filter(r=> (r.pid!=null && String(r.pid)===idS) || (cpf && r.cpf && String(r.cpf)===cpf) || r.nome===nm ); };
+    const pes={id:idS, cpf, nome:nm}; return registros.filter(r=> regEhDa(r,pes,a.tipo)); };
   // horário (em minutos do dia) de um registro — usa min; se faltar, converte de "HH:MM"
   const minDe=(r)=>{ if(r.min!=null) return Number(r.min); const m=/^(\d{1,2}):(\d{2})/.exec(r.hora||""); return m? Number(m[1])*60+Number(m[2]) : 0; };
   const statusDe=(a)=>{
@@ -3129,11 +3172,11 @@ function PontoLive() {
     .filter(x=> x.nm && x.nm!=="—");
   const cont=(s)=>linhas.filter(x=>x.st===s).length;
   // Resolve FOLGA pela escala DEFINIDA PELO GERENTE (turno marcado como "folga"), nunca automática.
-  const folgaDe=(g)=>{ if(g.tipo!=="clt") return false; const p=clts.find(x=>x.nome===g.nome); if(!p) return false;
+  const folgaDe=(g)=>{ if(g.tipo!=="clt") return false; const p=clts.find(x=>regEhDa(g,x,"clt")); if(!p) return false;
     return turnoHojeDe(p.id,"clt")==="folga"; };
   // Apuração de horas (histórico + registros reais de hoje), filtrada pelo ambiente
   const apuracao=apurarHoras([...pontoHist, ...registros], folgaDe).filter(x=>x.completo && x.tipo===ambiente && (!casaNome||x.unidade===casaNome));
-  const freelaValorDe=(x)=>{ const f=freelas.find(ff=>ff.nome===x.nome); return f?valorFreela(f):0; };
+  const freelaValorDe=(x)=>{ const f=freelas.find(ff=>regEhDa(x,ff,"free")); return f?valorFreela(f):0; };
   const totalValorFree=ehFree?apuracao.reduce((s,x)=>s+freelaValorDe(x),0):0;
   // abre o modal de detalhe de uma aba (lista de quem está naquele status)
   const abrirDetalhe=(st)=>{ const grupo=linhas.filter(x=>x.st===st); if(!grupo.length){ toast("Ninguém "+(STATUS[st]?.l||st).toLowerCase()+" agora"); return; }
@@ -3210,7 +3253,7 @@ function PontoLive() {
                 </div>
                 {aberto && <div className="px-5 pb-3 -mt-1">
                   <div className={cx("grid gap-2", ambiente==="free"?"grid-cols-2":"grid-cols-2 sm:grid-cols-4")}>
-                    {batidasDoDia(nm).map((b,i)=><div key={i} className={cx("rounded-lg p-2 text-center border", b.hora?"bg-emerald-50 border-emerald-100":"bg-slate-50 border-slate-100")}>
+                    {batidasDoDia(nm,a).map((b,i)=><div key={i} className={cx("rounded-lg p-2 text-center border", b.hora?"bg-emerald-50 border-emerald-100":"bg-slate-50 border-slate-100")}>
                       <div className="text-[10px] uppercase tracking-wide text-slate-400 font-bold">{b.label}</div>
                       <div className={cx("text-sm font-bold tabular-nums", b.hora?"text-emerald-700":"text-slate-300")}>{b.hora||"—"}</div>
                     </div>)}
@@ -3504,7 +3547,7 @@ function PontoKiosk({ mode, onClose }) {
 
   // ===== Estado do colaborador hoje (deriva das batidas reais) — casa por pid/CPF/nome =====
   const _hojeK=hojeStr();
-  const regsDaPessoa=(p)=>(registros||[]).filter(r=> p && ((r.pid&&String(r.pid)===String(p.id)) || (r.cpf&&soDigitos(r.cpf)===soDigitos(p.cpf)) || r.nome===p.nome));
+  const regsDaPessoa=(p)=>(registros||[]).filter(r=> p && regEhDa(r,p,mode==="clt"?"clt":"free"));
   // batidas feitas NESTE aparelho que o banco ainda não devolveu (internet lenta): já contam para o estado,
   // para a tela não oferecer de novo o mesmo botão (era assim que "Retorno do almoço" virava a saída do dia)
   const _regsBanco=regsDaPessoa(pSel); const _protos=new Set(_regsBanco.map(r=>r.protocolo).filter(Boolean));
@@ -3999,7 +4042,7 @@ function ColaboradoresCLT() {
       L.push(esc?"Escala de hoje: escalado(a) ✓":"Escala de hoje: NÃO escalado(a) hoje (folga, fora da escala ou antes da data de início)"); }
     alert(L.join("\n")); };
   const apurCltTodos=useMemo(()=>apurarHoras([...pontoHist, ...(registros||[])]).filter(x=>x.tipo==="clt"&&x.completo),[pontoHist,registros]);
-  const bancoDe=(c)=>{ const meus=apurCltTodos.filter(x=>x.nome===c.nome);
+  const bancoDe=(c)=>{ const meus=apurCltTodos.filter(x=>regEhDa(x,c,"clt"));
     const extras=meus.reduce((s,x)=>s+(x.extras||0)+(x.extras100||0),0), atraso=meus.reduce((s,x)=>s+(x.atraso||0),0), not=meus.reduce((s,x)=>s+minutosNoturnos(x.punches||[]),0);
     return {extras,atraso,not,saldo:extras-atraso}; };
   const [q,setQ]=useState("");
@@ -4059,6 +4102,7 @@ function ColaboradoresCLT() {
             </tr>; };
 
   return <div className="fade-in">
+    <AvisoCadastrosDuplicados/>
     <PageHeader title="Colaboradores CLT & Freela Fixo" sub="Escala fixa · salário mensal · cargos de confiança · pasta individual · cadastro, edição e exclusão">
       <Btn icon={I.plus} onClick={()=>setForm({})}>Contratar CLT</Btn>
       <Btn variant="free" icon={I.plus} onClick={()=>setForm({vinculo:"fixo"})}>Contratar Freela Fixo</Btn>
@@ -4213,6 +4257,7 @@ function Freelancers() {
   const escaladoHoje=(pid)=>{ const hoje=hojeStr(); const uids=new Set([...Object.keys(escala||{}),...Object.keys(escalaOv||{})]); for(const uid of uids){ if(diaEscala(escala,escalaOv,uid,hoje,wdDe(hoje)).some(a=>a.pid===pid&&a.tipo==="free"&&a.turno!=="folga")) return true; } return false; };
 
   return <div className="fade-in">
+    <AvisoCadastrosDuplicados/>
     <PageHeader title="Freelancers" sub="Cadastro simplificado · cargos com valor por jornada · link de check-in separado">
       <Btn variant="ghost" icon={I.wallet} onClick={()=>setCargosOpen(true)}>Cargos & valores</Btn>
       <Btn variant="free" icon={I.plus} onClick={()=>setForm({})}>Novo freelancer</Btn>
@@ -4341,11 +4386,11 @@ function Relatorios() {
     return clts.filter(c=>c.status!=="inativo"&&c.vinculo!=="confianca"&&naCasa(c.unidade)&&(!c.admissao||c.admissao<=b)&&(!c.fimContrato||c.fimContrato>=a)).map(c=>({c,l:calcFolhaLinha(c,ctx)})); };
   const B=(v)=>({v:Math.round((Number(v)||0)*100)/100,t:"brl"}), H=(v)=>({v:Number(v)||0,t:"h"}), N=(v)=>({v:Number(v)||0,t:"n"}), S=(v)=>({v:v==null?"":String(v),t:"s"});
   const soma=(rows,i)=>rows.reduce((s,r)=>s+(Number(r[i]&&r[i].v)||0),0);
-  const atestadosDe=(c)=>(atestados||[]).filter(a=>a.status!=="recusado" && ((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf)))).reduce((n,a)=>n+atestadoDiasLista(a).filter(naData).length,0);
+  const atestadosDe=(c)=>(atestados||[]).filter(a=>a.status!=="recusado" && atEhDa(a,c,"clt")).reduce((n,a)=>n+atestadoDiasLista(a).filter(naData).length,0);
   // ---- análise do ponto: batidas reais agrupadas por pessoa e dia ----
   const pessoasPonto=[...clts.filter(c=>c.status!=="inativo"&&c.vinculo!=="confianca").map(c=>({...c,_t:"clt"})), ...(freelasComPagamentos||[]).filter(f=>f.status!=="inativo").map(f=>({...f,_t:"free"}))]
     .filter(p=>naCasa(p.unidade) && bate(p.nome)).sort((a,b)=>String(a.nome).localeCompare(b.nome));
-  const regsDe=(p,ds)=>(registros||[]).filter(r=>(r.data===ds||r.dia===ds) && ((r.pid!=null&&String(r.pid)===String(p.id))||(p.cpf&&r.cpf&&soDigitos(r.cpf)===soDigitos(p.cpf))||r.nome===p.nome));
+  const regsDe=(p,ds)=>(registros||[]).filter(r=>(r.data===ds||r.dia===ds) && regEhDa(r,p,"clt"));
   const hhmm=(s_)=> s_==null?"":(()=>{ const t=((Math.round(s_/60))%1440+1440)%1440; return String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0"); })();
   const linhaDia=(p,ds)=>{ const rr=regsDe(p,ds); const ehHoje=ds===hojeStr(); const agora=new Date(); const j=jornadaDoDia(rr, ehHoje?agora.getHours()*3600+agora.getMinutes()*60:null);
     const pz=j.pausas||[]; const sit=!rr.length ? "Sem registro" : j.estado==="fim" ? "Completo" : ehHoje ? (j.estado==="pausa"?"Em pausa agora":"Trabalhando agora") : "Incompleto (sem saída)";
@@ -4379,7 +4424,7 @@ function Relatorios() {
       return {cols:["Colaborador","Vínculo","HE 60%","HE 100% (folga/feriado)","Acima de 44h/sem","Valor das extras","Obs."], rows, tot:[2,3,4,5], nota:"Horas extras do mês pelas batidas reais (CLT art. 59): 60% em dia normal e acima de 44h na semana; 100% em folga da escala ou feriado."}; },
     noturno:()=>{ const rows=folha.filter(({l})=>l.notMin>0).map(({c,l})=>[S(c.nome),S(vinc(c)),H(l.notRelMin),H(l.notMin),B(l.notVal)]);
       return {cols:["Colaborador","Vínculo","Horas no relógio (22h–5h)","Horas noturnas (reduzidas)","Adicional 20%"], rows, tot:[2,3,4], nota:"Art. 73 CLT: trabalho entre 22h e 5h, hora noturna reduzida de 52min30s, adicional de 20%."}; },
-    banco:()=>{ const rows=salariados.filter(c=>c.vinculo!=="confianca").map(c=>{ const meus=apur.filter(x=>x.nome===c.nome); const ex=meus.reduce((s,x)=>s+(x.extras||0)+(x.extras100||0),0), at=meus.reduce((s,x)=>s+(x.atraso||0),0); return [S(c.nome),S(vinc(c)),H(ex),H(at),{v:ex-at,t:"saldo"}]; });
+    banco:()=>{ const rows=salariados.filter(c=>c.vinculo!=="confianca").map(c=>{ const meus=apur.filter(x=>regEhDa(x,c,"clt")); const ex=meus.reduce((s,x)=>s+(x.extras||0)+(x.extras100||0),0), at=meus.reduce((s,x)=>s+(x.atraso||0),0); return [S(c.nome),S(vinc(c)),H(ex),H(at),{v:ex-at,t:"saldo"}]; });
       return {cols:["Colaborador","Vínculo","Horas a mais","Atrasos","Saldo do mês"], rows, tot:[2,3,4], nota:"Saldo do mês = horas trabalhadas a mais − atrasos, pelas batidas reais."}; },
     freelas:()=>{ const rows=(freelasComPagamentos||[]).map(fr=>{ const js=(fr.jornadasHist||[]).filter(j=>naData(j.data)&&naCasa(j.unidade)); if(!js.length) return null;
         const pago=(pagamentosFreela[String(fr.id)]||[]).filter(p=>p.comp?p.comp===ym:(p.semana?p.semana.slice(0,7)===ym:naData(p.ref||p.data))).reduce((s,p)=>s+(Number(p.valor)||0),0);
@@ -4434,9 +4479,9 @@ function Relatorios() {
         const L_=(ctxP.find(x=>String(x.c.id)===String(c.id))||{}).l||{faltaDatas:[]};
         let tTrab=0,tPausa=0,tExtra=0,nDias=0,nFaltas=0,nAtest=0,nFolga=0,nInc=0;
         const hh=(sec)=> sec==null?"-":(()=>{ const t=((Math.round(sec/60))%1440+1440)%1440; return String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0"); })();
-        datasEntre(ini,fim).forEach((ds,i)=>{ const rr=regsDe(c,ds); const j=jornadaDoDia(rr,null); const ap=apurTodas.find(x=>x.nome===c.nome&&x.dia===ds);
+        datasEntre(ini,fim).forEach((ds,i)=>{ const rr=regsDe(c,ds); const j=jornadaDoDia(rr,null); const ap=apurTodas.find(x=>regEhDa(x,c,"clt")&&x.dia===ds);
           const antes=(c.admissao&&ds<c.admissao)||(c.fimContrato&&ds>c.fimContrato);
-          const atest=(atestados||[]).some(a=>atestadoCobre(a,ds)&&((a.pid!=null&&String(a.pid)===String(c.id))||(c.cpf&&a.cpf&&soDigitos(a.cpf)===soDigitos(c.cpf))));
+          const atest=(atestados||[]).some(a=>atestadoCobre(a,ds)&&atEhDa(a,c,"clt"));
           const falta=(L_.faltaDatas||[]).includes(ds); const esc=escalado({...c,_t:"clt"},ds); const fer=ehFeriado(ds,feriadosExtras);
           let oc = antes ? "Fora do contrato" : rr.length ? (j.estado==="fim" ? (rr.some(r=>r.lancadoGestor)?"Lançado pelo gestor":rr.some(r=>r.ajuste)?"Com ajuste aprovado":"") : (ds>=hojeStr()?"Em andamento":"Incompleto (sem saída)")) : atest ? "Atestado" : falta ? "FALTA" : fer ? "Feriado" : !esc ? "Folga" : ds>hojeStr() ? "" : "Sem registro";
           if(rr.length&&fer&&!oc) oc="Feriado trabalhado (100%)";
@@ -7075,7 +7120,7 @@ function PastasPessoa({tipo, pessoa}){
   const { arquivos, pastasExtra, criarPasta, removerPasta, can } = useStore();
   const toast=useContext(ToastCtx);
   const key=donoKeyDe(tipo,pessoa.id);
-  const meus=arquivos.filter(a=>a.donoKey===key);
+  const meus=arquivos.filter(a=>arqEhDa(a,key,pessoa.cpf));
   const pastas=[...new Set([...(PASTAS_PADRAO[tipo]||PASTAS_PADRAO.clt), ...(pastasExtra[key]||[]), ...meus.map(a=>a.pasta).filter(Boolean)])];
   const [pasta,setPasta]=useState(null);
   const [enviando,setEnviando]=useState(0);
@@ -7456,7 +7501,7 @@ function HoleritesPage({embed}={}){
   const liberar=async(lista)=>{ setLiberando(true); let n=0; for(const a of lista){ try{ await arqAtualizar(a.id,{visivelColab:true, aguardandoLiberacao:false, liberadoEm:Date.now(), liberadoPor:(acesso&&acesso.email)||""}); n++; }catch(e){ toast("Falha em "+a.donoNome+": "+erroBanco(e)); } }
     setLiberando(false); if(n) toast(n+" holerite(s) liberados no app dos colaboradores"); };
   const semPin=[...new Set(itens.filter(it=>it.k&&!acessosColab[it.k]).map(it=>it.k))];
-  const semHolerite=clts.filter(c=>!publicados.some(a=>a.donoKey===donoKeyDe("clt",c.id)));
+  const semHolerite=clts.filter(c=>!publicados.some(a=>arqEhDa(a,donoKeyDe("clt",c.id),c.cpf)));
 
   return <div className="fade-in">
     {!embed && <PageHeader title="Holerites" sub="Suba os holerites da contabilidade — o sistema identifica cada colaborador e libera no app dele"/>}
@@ -8426,7 +8471,7 @@ function PortalColab({onClose}){
   };
   const sair=()=>{ setSessao(null); setArqs(null); try{ sessionStorage.removeItem(tKey("portal")); }catch(e){} };
   useEffect(()=>{ if(!sessao||!window.__WPDB) return;
-    try{ return nCol("arquivos").where("donoKey","==",sessao.key).onSnapshot(function(snap){ const a=[]; snap.forEach(function(d){ const x={...(d.data()||{}),id:d.id}; if(x.visivelColab) a.push(x); }); setArqs(a); }, function(){ setArqs([]); }); }catch(e){ setArqs([]); }
+    try{ return nCol("arquivos").where("donoKey","==",sessao.key).onSnapshot(function(snap){ const a=[]; snap.forEach(function(d){ const x={...(d.data()||{}),id:d.id}; if(x.visivelColab && arqEhDa(x,sessao.key,soDigitos(sessao.doc))) a.push(x); }); setArqs(a); }, function(){ setArqs([]); }); }catch(e){ setArqs([]); }
   },[sessao&&sessao.key]);
   const abrir=async(a)=>{ setAbrindo(a.id); try{ await arqAbrir(a); if(!a.vistoEm) arqAtualizar(a.id,{vistoEm:Date.now()}).catch(()=>{}); }catch(e){ alert("Não foi possível abrir o arquivo."); } setAbrindo(""); };
   const hol=(arqs||[]).filter(a=>a.categoria==="holerite").sort((a,b)=>String(b.competencia||"").localeCompare(String(a.competencia||""))||(b.ts||0)-(a.ts||0));
@@ -9778,7 +9823,7 @@ const DOCS_ADMISSAO=[
   { k:"filhos", l:"Documentos dos filhos (se tiver)", re:/filho|certid[aã]o de nasc/i, chaves:["docs_filhos","certidao_filhos"] },
 ];
 function docsDaPessoa(p,arquivos){
-  const key=donoKeyDe("clt",p.id); const meus=(arquivos||[]).filter(a=>a.donoKey===key && a.categoria!=="contrato_assinado" && a.categoria!=="termo_funcao");
+  const key=donoKeyDe("clt",p.id); const meus=(arquivos||[]).filter(a=>arqEhDa(a,key,p.cpf) && a.categoria!=="contrato_assinado" && a.categoria!=="termo_funcao");
   const out={}; DOCS_ADMISSAO.forEach(d=>{ const ids=new Set(); d.chaves.forEach(k=>{ const x=p.docs&&p.docs[k]; if(x&&x.arquivoId) ids.add(x.arquivoId); });
     meus.forEach(a=>{ if(d.re.test(a.nome||"")) ids.add(a.id); }); out[d.k]=meus.filter(a=>ids.has(a.id)); });
   return out;
@@ -9923,7 +9968,7 @@ function atrasosPontoDe(c, dias, escala, escalaOv){
 function apontamentoContabDe(c, l, ctx){
   const {escala,escalaOv,atestados,getDossie,ini,fim}=ctx; const naM=(d)=>!!d&&d>=ini&&d<=fim;
   const dos=(getDossie&&getDossie("clt-"+c.id))||{faltas:[]}; const fs=dos.faltas||[];
-  const cpf=soDigitos(c.cpf||""); const meuAt=(a)=> (a.pid!=null&&String(a.pid)===String(c.id)) || (cpf&&a.cpf&&soDigitos(a.cpf)===cpf);
+  const cpf=soDigitos(c.cpf||""); const meuAt=(a)=> atEhDa(a,c);
   // faltas
   const faltasInj=[...(l.faltaDatas||[])].sort();
   const inj=new Set(faltasInj);
@@ -10953,14 +10998,15 @@ function LancarDiasSemPonto(){
   const [y_,m_]=ym.split("-").map(Number); const [ini,fim]=mesDe(y_,m_);
   useEffect(()=>{ if(garantirRegistros) garantirRegistros(ini,fim); },[ini,fim]); // eslint-disable-line
   const pessoas=(clts||[]).filter(c=>c.status!=="inativo" && c.vinculo!=="confianca").sort((a,b)=>String(a.nome).localeCompare(b.nome));
-  const c=pessoas.find(x=>String(x.id)===String(pid));
+  const chaveP=(x)=>String(x.id)+"|"+(x.nome||"");   // número + nome: único mesmo se dois cadastros tiverem o mesmo número
+  const c=pessoas.find(x=>chaveP(x)===String(pid)) || pessoas.find(x=>String(x.id)===String(pid));
   const toMin=(t)=>{ const [a,b]=String(t||"").split(":").map(Number); return (a||0)*60+(b||0); };
   const toHH=(mn)=>{ mn=((mn%1440)+1440)%1440; return String(Math.floor(mn/60)).padStart(2,"0")+":"+String(mn%60).padStart(2,"0"); };
-  const escolher=(id)=>{ setPid(id); setSel(new Set()); const p=pessoas.find(x=>String(x.id)===String(id)); if(!p) return;
+  const escolher=(id)=>{ setSel(new Set()); setEdDia(null); const p=pessoas.find(x=>chaveP(x)===String(id))||pessoas.find(x=>String(x.id)===String(id)); setPid(p?chaveP(p):id); if(!p) return;
     const e=p.horaEntrada||"08:00", sa=p.horaSaida||toHH(toMin(e)+9*60); const meio=toMin(e)+Math.max(60,Math.floor(((toMin(sa)-toMin(e)+1440)%1440)/2)-30);
     const meioDia = toMin(e)<=11*60 && toMin(sa)>=14*60; setH({ent:e, pi:meioDia?"12:00":toHH(meio), pf:meioDia?"13:00":toHH(meio+60), sai:sa}); };
   useEffect(()=>{ if(_pre.current && _pre.current.pid!=null) escolher(String(_pre.current.pid)); },[]); // eslint-disable-line
-  const ehDele=(r)=> c && ((r.pid!=null&&String(r.pid)===String(c.id))||(c.cpf&&r.cpf&&soDigitos(r.cpf)===soDigitos(c.cpf))||r.nome===c.nome);
+  const ehDele=(r)=> !!c && regEhDa(r,c,"clt");
   const doDia=(ds)=> c ? (registros||[]).filter(r=>(r.data===ds||r.dia===ds) && ehDele(r)) : [];
   // batidas ORIGINAIS do dia (inclui as desconsideradas), para a tela de correção
   const origDoDia=(ds)=> c ? (registrosOrig||registros||[]).filter(r=>(r.data===ds||r.dia===ds) && ehDele(r)).sort((a,b)=>String(a.hora||"").localeCompare(String(b.hora||""))) : [];
@@ -11008,7 +11054,7 @@ function LancarDiasSemPonto(){
     <div className="font-bold text-slate-800">Lançar dias sem ponto e corrigir batidas</div>
     <p className="text-xs text-slate-500 mb-3">Para quem trabalhou e não bateu o ponto. O sistema grava entrada, pausa e saída de cada dia marcado (marcado como “lançado pelo gestor”), e a folha, as faltas e o VT passam a contar esses dias. Dias <b>com ponto</b> (em verde): clique para corrigir horário, incluir a batida que faltou ou desconsiderar uma batida errada — a batida original fica guardada.</p>
     <div className="flex flex-wrap items-end gap-2">
-      <Field label="Colaborador"><Select value={pid} onChange={e=>escolher(e.target.value)} aria-label="Colaborador sem ponto"><option value="">Escolha…</option>{pessoas.map(p=><option key={p.id} value={p.id}>{p.nome} · {p.vinculo==="fixo"?"Freela Fixo":"CLT"}{p.demissao?" · desligado "+fmtDataBR(p.demissao.data):""}</option>)}</Select></Field>
+      <Field label="Colaborador"><Select value={pid} onChange={e=>escolher(e.target.value)} aria-label="Colaborador sem ponto"><option value="">Escolha…</option>{pessoas.map(p=><option key={chaveP(p)} value={chaveP(p)}>{p.nome} · {p.vinculo==="fixo"?"Freela Fixo":"CLT"}{p.demissao?" · desligado "+fmtDataBR(p.demissao.data):""}</option>)}</Select></Field>
       <Field label="Mês"><Input type="month" value={ym} onChange={e=>{ if(e.target.value){ setYm(e.target.value); setSel(new Set()); } }} aria-label="Mês dos dias sem ponto"/></Field>
       <Field label="Entrada"><Input type="time" value={h.ent} onChange={e=>setH({...h,ent:e.target.value})} aria-label="Entrada sem ponto"/></Field>
       <Field label="Início pausa"><Input type="time" value={h.pi} onChange={e=>setH({...h,pi:e.target.value})} aria-label="Início pausa sem ponto"/></Field>
@@ -11056,7 +11102,7 @@ function LancarDiasSemPonto(){
             ts:new Date(yy,mm-1,dd,hh,mi).getTime(), geo:false, selfie:false, foto:null, ajuste:true, lancadoGestor:true, obsGestor:"Batida incluída pelo gestor" });
           toast(novaB.acao+" às "+novaB.hora+" incluída em "+fmtDataBR(edDia)); };
         return <div className="mt-3 p-3 rounded-xl border border-emerald-200 bg-emerald-50/40" aria-label="Corrigir batidas do dia">
-          <div className="flex flex-wrap items-center gap-2 mb-2"><div className="font-bold text-slate-800">Batidas de {fmtDataBR(edDia)} · {WD[wdDe(edDia)]}</div>
+          <div className="flex flex-wrap items-center gap-2 mb-2"><div className="font-bold text-slate-800">{c.nome} · batidas de {fmtDataBR(edDia)} · {WD[wdDe(edDia)]}</div>
             {c.demissao && <Btn size="sm" variant="soft" onClick={()=>togDobraPonto(edDia)}>{dobrasSalvas.has(edDia)?"Tirar dobra":"Marcar como dobra"}</Btn>}
             <div className="flex-1"/><Btn size="sm" variant="ghost" onClick={()=>setEdDia(null)}>Fechar</Btn></div>
           <table className="w-full text-sm"><thead><tr className="text-left text-[11px] text-slate-400"><th className="py-1">Batida original</th><th>Vale como</th><th>Horário</th><th/></tr></thead>
