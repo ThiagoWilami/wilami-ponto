@@ -324,8 +324,11 @@ const semDocsInline=(p)=>{ if(!p||!p.docs) return p; let m=false; const d={};
   for(const k in p.docs){ const v=p.docs[k]; if(docInline(v)){ d[k]={nome:v.nome||"documento",enviando:true}; m=true; } else d[k]=v; } return m?{...p,docs:d}:p; };
 const FOTO_MAX_CHARS=45000;   // ~33 KB: a foto do cadastro fica pequena para caber muita gente na mesma lista
 // Pedido Caju do mês = VT do mês: quem está no pedido e não tem VT ajustado à mão passa a ter o valor do pedido
-function ajComPedido(aj){ const a=aj||{}; const it=(a.__pedidoVT&&a.__pedidoVT.itens)||null; if(!it) return a; let out=a;
-  Object.entries(it).forEach(([pid,p])=>{ const k="vt-"+pid; const cur=(a[k]||{}).valor; if((cur==null||cur==="") && p && Number(p.valor)>0){ if(out===a) out={...a}; out[k]={...(a[k]||{}),valor:String(Math.round(Number(p.valor)*100)/100)}; } });
+function ajComPedido(aj, clts, ym){ const a=aj||{}; const it=(a.__pedidoVT&&a.__pedidoVT.itens)||null; if(!it) return a; let out=a;
+  // quem SAI no mês (demissão / fim de contrato no mês): o pedido é só o que foi PAGO — o VT devido é o dos dias até a saída
+  const saiNoMes=(pid)=>{ if(!ym) return false; const c=(clts||[]).find(x=>String(x.id)===String(pid)); if(!c) return false;
+    const d=(c.demissao&&c.demissao.data)||c.fimContrato||""; return !!d && d.slice(0,7)===ym; };
+  Object.entries(it).forEach(([pid,p])=>{ if(saiNoMes(pid)) return; const k="vt-"+pid; const cur=(a[k]||{}).valor; if((cur==null||cur==="") && p && Number(p.valor)>0){ if(out===a) out={...a}; out[k]={...(a[k]||{}),valor:String(Math.round(Number(p.valor)*100)/100)}; } });
   return out; }
 function usePersist(key, initial){
   const [v,setV]=useState(()=>{ try{ const s=localStorage.getItem(tKey(key)); return s!=null?JSON.parse(s):initial; }catch{ return initial; } });
@@ -978,7 +981,11 @@ function calcFolhaLinha(c, ctx){
     if(vt>0 && faltasCtx && c.unidade!=null){ datasEntre(faltasCtx.ini,faltasCtx.fim).forEach(ds=>{ const a=diaEscala(faltasCtx.escala,faltasCtx.escalaOv,c.unidade,ds,wdDe(ds)).find(x=>String(x.pid)===String(c.id)&&x.tipo==="clt"); if(a && a.turno!=="folga") diasEscalados++; }); }
     vtDia = vt>0 ? vt/(diasEscalados||22) : 0;
   }
-  const vtLiquido = vtDiaCad>0 ? Math.round(Math.max(0,vt-vtFaltasValor)*100)/100 : vt;   // VT a pagar no mês
+  // quem sai no mês: as faltas do PRÓPRIO mês (em dias de VT) também saem do VT — não existe mês seguinte para descontar
+  const saiNoMesVT = !!(c.demissao && c.demissao.data && fc.ini && fc.fim && c.demissao.data>=fc.ini && c.demissao.data<=fc.fim);
+  const vtFaltasMesDatas = (saiNoMesVT && vtDiaCad>0 && !porDia) ? faltaDatas.filter(d=>vtDatas.includes(d)).sort() : [];
+  const vtFaltasMesValor = vtFaltasMesDatas.length ? Math.round(Math.min(vtFaltasMesDatas.length*vtDia, Math.max(0,vt-vtFaltasValor))*100)/100 : 0;
+  const vtLiquido = vtDiaCad>0 ? Math.round(Math.max(0,vt-vtFaltasValor-vtFaltasMesValor)*100)/100 : vt;   // VT a pagar no mês
   const vtDesconto = (vtLiquido>0 && !porDia) ? Math.round(Math.min(salario*0.06, vtLiquido)*100)/100 : 0;   // 6% sobre os dias normais (CLT+ combinado: a gratificação cobre o 6%, como a contabilidade)   // 6% é desconto legal da CLT: não vale para quem não é registrado
   if(!(vtDiaCad>0)) descVTFaltas = vt>0 ? Math.min(Math.max(0,vt-vtDesconto), nFaltas*vtDia) : 0;
   // VT das faltas do mês anterior maior que o VT deste mês (ex.: rescisão com poucos dias): o que sobra sai do salário
@@ -1013,7 +1020,7 @@ function calcFolhaLinha(c, ctx){
     he50Val, he100Val, heNotVal, dsrReflexo, diasUteis, diasDSR, dias, cpf:c.cpf||"", cargo:c.cargo||"", admissao:c.admissao||"", unidade:c.unidade, vinculo:c.vinculo||"clt",
     atrasosDatas:atrasosD.map(x=>x.data), atrasosHoras:atrasosD.reduce((s,x)=>s+(Number(x.horas)||0),0)+atrasosPontoMin/60, descAtrasos,
     faltasQtd:nFaltas, dsrQtd:nDSR, faltaDatas, descFaltas, descDSR, atrasosQtd:atrasosD.length,
-    salarioMes, diasContrato, vt, vtDesconto, vtDia, vtDias, vtPorDia:vtDiaCad>0, vtFaltasAnt, vtMesAnt, descVTFaltas, vtFaltasExced, vtFaltasValor, vtFaltasAntDatas, vtLiquido, vtDatas, descontos, liquido, semSalario:!salario };
+    salarioMes, diasContrato, vt, vtDesconto, vtDia, vtDias, vtPorDia:vtDiaCad>0, vtFaltasAnt, vtMesAnt, descVTFaltas, vtFaltasExced, vtFaltasValor, vtFaltasAntDatas, vtFaltasMesDatas, vtFaltasMesValor, vtLiquido, vtDatas, descontos, liquido, semSalario:!salario };
 }
 const escalaInicial = () => {
   const esc={};
@@ -4587,7 +4594,7 @@ function previstoConta(calc, a, credMax){ a=a||{}; const credGrav=a.credito&&Num
 function calcExcessoFonte(k, de, env){ try{
   const m=/^(vt|clt|fixo|conf|pj)-(.+?)(?:#(\d+))?$/.exec(String(k)); if(!m||!/^\d{4}-\d{2}$/.test(String(de||""))) return null; const pref=m[1], id=m[2], np=Number(m[3]||1);
   const [y,mo]=de.split("-").map(Number); const [a,b]=mesDe(y,mo); const nd=(d)=>!!d&&d>=a&&d<=b; const r2=(x)=>Math.round((Number(x)||0)*100)/100;
-  const ajDe=ajComPedido(((env.relFin||{})[de]||{}).aj); const soma=(arr)=>r2(arr.reduce((s,p)=>s+(Number(p.valor)||0),0));
+  const ajDe=ajComPedido(((env.relFin||{})[de]||{}).aj, env.clts, de); const soma=(arr)=>r2(arr.reduce((s,p)=>s+(Number(p.valor)||0),0));
   if(pref==="pj"){ const pj=(env.pjs||[]).find(x=>String(x.id)===id); if(!pj) return null; const pv=pjValorNoPeriodo(pj,a,b); const parc=pjParcelasNoMes(pj,de,pv.total);
     const pagos=((env.pagamentosPJ||{})[id]||[]).filter(p=>pagoNaCompetencia(p,de,nd));
     if(parc.length>1){ const prev=previstoConta(parc[np-1].valor,ajDe[k]).previsto; return r2(soma(pjAlocarPagos(pagos,parc)[np-1]||[])-prev); }
@@ -4636,7 +4643,7 @@ function RelatorioFinanceiro({ ini, fim, uni, modo }){
   // ajustes do mês (valor previsto, vencimento, observação, inclusão no relatório) e lançamentos manuais
   const chave=ymRef;
   const cfg=(relFin||{})[chave] || (relFin||{})[(ini||"")+"|"+(fim||"")+"|todas"] || {};
-  const aj=ajComPedido(cfg.aj); const manuais=cfg.manuais||[];
+  const aj=ajComPedido(cfg.aj, clts, ymRef); const manuais=cfg.manuais||[];
   const salvar=(fn)=>setRelFin(prev=>{ const c=(prev||{})[chave] || (prev||{})[(ini||"")+"|"+(fim||"")+"|todas"] || {}; return {...(prev||{}),[chave]:fn({aj:c.aj||{},manuais:c.manuais||[]})}; });
   const setAj=(k,campo,v)=>salvar(c=>({...c,aj:{...c.aj,[k]:{...(c.aj[k]||{}),[campo]:v}}}));
   const podeSigilo=!acesso||acesso.podeSigilo;
@@ -5425,18 +5432,18 @@ function AbaRescisoes({uni, irContas}){
     else { const regs=[...(pontoHist||[]),...(registros||[])];
       const l=calcFolhaLinha(c,{ apurCLT:apurarHoras(regs).filter(x=>x.tipo==="clt"&&x.completo&&nd(x.dia)), cltExtraAjuste:cltExtraAjuste||{}, gorjetasCLT:gorjetasCLT||{}, ymRef:ym, getDossie,
         naData:nd, faltasCtx:{escala,escalaOv,registros:regs,atestados,ini:a,fim:b,hoje:hojeStr(),nowMin:0,desde:faltaDescontoDesde}, feriados:feriadosExtras });
-      r=l.rescisao; saldo=l.salario; liquido=l.liquido; porDia=l.porDia; vtInfo={dias:l.vtDias, dia:l.vtDia, bruto:Math.round(Number(l.vt||0)*100)/100, faltasAnt:l.vtFaltasAnt||0, mesAnt:l.vtMesAnt, faltasValor:l.vtFaltasValor||0, faltasExced:l.vtFaltasExced||0, prev:Math.round(Number(l.vtLiquido!=null?l.vtLiquido:l.vt||0)*100)/100}; }
+      r=l.rescisao; saldo=l.salario; liquido=l.liquido; porDia=l.porDia; vtInfo={dias:l.vtDias, dia:l.vtDia, bruto:Math.round(Number(l.vt||0)*100)/100, faltasAnt:l.vtFaltasAnt||0, mesAnt:l.vtMesAnt, faltasValor:l.vtFaltasValor||0, faltasExced:l.vtFaltasExced||0, faltasMes:(l.vtFaltasMesDatas||[]).length, faltasMesValor:l.vtFaltasMesValor||0, prev:Math.round(Number(l.vtLiquido!=null?l.vtLiquido:l.vt||0)*100)/100}; }
     const pa=pagoAMaisAnterior(c, ym, envExcR);
     const pagos=(pagamentosCLT[String(c.id)]||[]).filter(p=>p.tipo!=="vt" && (p.comp===ym || (!p.comp && p.data&&p.data>=c.demissao.data))); /* salário do mês anterior pago depois da saída não é pagamento da rescisão */ const pago=r2(pagos.reduce((s,p)=>s+(Number(p.valor)||0),0));
     const prazo=somaDiasStr(c.demissao.data,10);
     // desconto do que foi pago a mais no mês anterior: salário/VT não descontado (auto) + "descontar no próximo mês" já lançado para este mês
     const descAnt=r2((pa.auto||0)+(pa.credSal||0));
-    if(vtInfo){ const ajVT=(ajComPedido(((relFin||{})[ym]||{}).aj)["vt-"+c.id]||{}).valor; const vtEd=ajVT!=null&&ajVT!==""; if(vtEd) vtInfo.prev=r2(ajVT);
+    if(vtInfo){ const ajVT=(ajComPedido(((relFin||{})[ym]||{}).aj, clts, ym)["vt-"+c.id]||{}).valor; const vtEd=ajVT!=null&&ajVT!==""; if(vtEd) vtInfo.prev=r2(ajVT);
       vtInfo.cred=vtEd?0:(pa.credVT||0); vtInfo.credDe=pa.de;
       vtInfo.pago=r2((pagamentosCLT[String(c.id)]||[]).filter(p=>p.tipo==="vt"&&p.comp===ym).reduce((s2,p)=>s2+(Number(p.valor)||0),0)); vtInfo.saldo=r2(vtInfo.prev-vtInfo.cred-vtInfo.pago); }
     const liqAj=r2(liquido-descAnt);
     const quitado=!!c.demissao.pagoEm || (pago>0 && pago>=liqAj-0.009);
-    return { c, ym, r, saldo, porDia, liquido:r2(liquido), liqAj, pa, descAnt, pago, prazo, quitado, sal, vtInfo, acerto:Math.max(0,r2(liqAj+(vtInfo?vtInfo.saldo:0))) }; };
+    return { c, ym, r, saldo, porDia, liquido:r2(liquido), liqAj, pa, descAnt, pago, prazo, quitado, sal, vtInfo, acerto:Math.max(0,r2(liqAj+(vtInfo?vtInfo.saldo:0))), deve:Math.max(0,r2(-(liqAj+(vtInfo?vtInfo.saldo:0)))) }; };
   const linhas=desligados.map(linhaDe).filter(x=> ver==="todas" || !x.quitado);
   // Prestadores PJ com contrato encerrado: valor proporcional aos dias do último mês, pago e saldo (o valor pode ser trocado: vale em Contas do mês)
   const [edPJ,setEdPJ]=useState({});
@@ -5533,7 +5540,7 @@ function AbaRescisoes({uni, irContas}){
           <Avatar name={c.nome} src={c.foto} tone={c.vinculo==="fixo"?"free":"brand"}/>
           <div className="flex-1 min-w-[180px]"><div className="font-bold text-slate-900">{c.nome} <span className="text-xs font-normal text-slate-500">{c.vinculo==="fixo"?"Freela Fixo":c.vinculo==="confianca"?"Gerência":"CLT"} · {c.cargo||""}</span></div>
             <div className="text-xs text-slate-500">Último dia {fmtDataBR(c.demissao.data)}{TIPOS_DEMISSAO[c.demissao.tipo]?" · "+TIPOS_DEMISSAO[c.demissao.tipo]:""}{(c.vinculo==="fixo"||c.demissao.modo==="simples")?" · só dias trabalhados + VT":""} · pagar até {fmtDataBR(x.prazo)}{c.demissao.ajustes?" · ✎ valores ajustados":""}</div></div>
-          <div className="text-right"><div className="text-[11px] text-slate-400">{x.vtInfo&&x.vtInfo.saldo>0.009?"Salário + VT a pagar":x.vtInfo&&x.vtInfo.saldo< -0.009?"Salário − VT pago a mais":"Total do mês da saída"}</div><div className="text-lg font-extrabold text-slate-900 tabular-nums" aria-label={"Total rescisão "+c.nome}>{fmtBRL(x.acerto)}</div>
+          <div className="text-right"><div className="text-[11px] text-slate-400">{x.vtInfo&&x.vtInfo.saldo>0.009?"Salário + VT a pagar":x.vtInfo&&x.vtInfo.saldo< -0.009?"Salário − VT pago a mais":"Total do mês da saída"}</div><div className="text-lg font-extrabold text-slate-900 tabular-nums" aria-label={"Total rescisão "+c.nome}>{fmtBRL(x.acerto)}</div>{x.deve>0.009 && <div className="text-[11px] font-semibold text-rose-600" aria-label={"Deve rescisão "+c.nome}>VT pago a mais passa do que há a receber: fica devendo {fmtBRL(x.deve)}</div>}
             <div className="text-[11px] text-slate-500">{x.pago>0?"pago "+fmtBRL(x.pago):""}</div></div>
           <Badge tone={x.quitado?"green":atras?"red":"amber"}>{x.quitado?"Pago":atras?"Vencido":"A pagar"}</Badge>
           <Icon d={ab?I.x:I.plus} className="w-4 h-4 text-slate-400"/>
@@ -5585,11 +5592,10 @@ function AbaRescisoes({uni, irContas}){
             <div className="text-[11px] text-slate-500 mt-1">Na rescisão não existe mês seguinte: o valor sai do acerto final. O mesmo desconto aparece em Contas do mês.</div></div>}
           {x.vtInfo && (x.vtInfo.prev>0||x.vtInfo.pago>0||x.vtInfo.cred>0||x.vtInfo.faltasAnt>0) && <div className="mt-3 p-3 rounded-xl border border-amber-100 bg-amber-50/50 text-sm" aria-label={"VT rescisão "+c.nome}>
             <div className="text-[11px] font-bold text-amber-800 uppercase mb-1">Vale-transporte do mês da saída</div>
-            {x.vtInfo.faltasAnt>0 ? <>
-              <div className="flex justify-between"><span className="text-slate-600">VT dos dias{x.vtInfo.dias?` (${x.vtInfo.dias} dia(s) até ${fmtDataBR(c.demissao.data)} × ${fmtBRL(x.vtInfo.dia)})`:""}</span><span className="tabular-nums">{fmtBRL(x.vtInfo.bruto)}</span></div>
-              <div className="flex justify-between text-rose-700"><span>(−) VT de {x.vtInfo.faltasAnt} falta(s) de {fmtCompetencia(x.vtInfo.mesAnt)} (pago adiantado){x.vtInfo.faltasExced>0?` — ${fmtBRL(x.vtInfo.faltasExced)} passam do VT e saem do salário`:""}</span><span className="tabular-nums">−{fmtBRL(r2(x.vtInfo.faltasValor+x.vtInfo.faltasExced))}</span></div>
-              <div className="flex justify-between"><span className="text-slate-600">VT devido</span><span className="tabular-nums">{fmtBRL(x.vtInfo.prev)}</span></div></>
-            : <div className="flex justify-between"><span className="text-slate-600">VT devido{x.vtInfo.dias?` (${x.vtInfo.dias} dia(s) de escala até ${fmtDataBR(c.demissao.data)} × ${fmtBRL(x.vtInfo.dia)})`:""}</span><span className="tabular-nums">{fmtBRL(x.vtInfo.prev)}</span></div>}
+            <div className="flex justify-between"><span className="text-slate-600">{x.porDia?"VT dos dias trabalhados":"VT dos dias de escala"}{x.vtInfo.dias?` (${x.vtInfo.dias} dia(s) até ${fmtDataBR(c.demissao.data)} × ${fmtBRL(x.vtInfo.dia)})`:""}</span><span className="tabular-nums">{fmtBRL(x.vtInfo.bruto)}</span></div>
+            {x.vtInfo.faltasAnt>0 && <div className="flex justify-between text-rose-700"><span>(−) VT de {x.vtInfo.faltasAnt} falta(s) de {fmtCompetencia(x.vtInfo.mesAnt)} (pago adiantado){x.vtInfo.faltasExced>0?` — ${fmtBRL(x.vtInfo.faltasExced)} passam do VT e saem do salário`:""}</span><span className="tabular-nums">−{fmtBRL(r2(x.vtInfo.faltasValor))}</span></div>}
+            {x.vtInfo.faltasMes>0 && <div className="flex justify-between text-rose-700" aria-label={"VT faltas no mês "+c.nome}><span>(−) VT de {x.vtInfo.faltasMes} falta(s) neste mês, antes da saída</span><span className="tabular-nums">−{fmtBRL(x.vtInfo.faltasMesValor)}</span></div>}
+            <div className="flex justify-between"><span className="text-slate-600">VT devido</span><span className="tabular-nums" aria-label={"VT devido "+c.nome}>{fmtBRL(x.vtInfo.prev)}</span></div>
             {x.vtInfo.cred>0 && <div className="flex justify-between text-rose-700"><span>(−) VT pago a mais em {fmtCompetencia(x.vtInfo.credDe)}</span><span className="tabular-nums">−{fmtBRL(x.vtInfo.cred)}</span></div>}
             <div className="flex justify-between"><span className="text-slate-600">VT já pago</span><span className="tabular-nums">{fmtBRL(x.vtInfo.pago)}</span></div>
             <div className="flex justify-between font-semibold"><span>{x.vtInfo.saldo>0.009?"VT a pagar":x.vtInfo.saldo< -0.009?"VT pago a mais (já descontado do salário)":"VT quitado"}</span><span className={cx("tabular-nums",x.vtInfo.saldo< -0.009?"text-violet-700":"")}>{fmtBRL(Math.abs(x.vtInfo.saldo))}</span></div></div>}
