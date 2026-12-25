@@ -4445,6 +4445,19 @@ function Relatorios() {
         const pago=(pagamentosPJ[String(pj.id)]||[]).filter(p=>pagoNaCompetencia(p,ym,naData)).reduce((s,p)=>s+(Number(p.valor)||0),0);
         return [S(pj.nome),S(pj.servico||""),B(pj.valor),B(pv.total),S(pv.det.filter(d=>!d.cheio).map(d=>d.dias+" dia(s)").join(", ")||"mês cheio"),S(pjParcelasNoMes(pj,ym,pv.total).map(p=>fmtDataBR(p.venc)+(p.N>1?" ("+fmtBRL(p.valor)+")":"")).join(" + ")),B(pago),B(pv.total-pago)]; });
       return {cols:["Prestador","Serviço","Valor mensal","Valor do mês","Proporcional","Vencimento","Pago","Saldo"], rows, tot:[3,6,7], nota:"Competência "+fmtCompetencia(ym)+". Valor do contrato proporcional aos dias de vigência no mês; vencimento no dia do contrato do mês seguinte."}; },
+    combinados:()=>{ const out=[]; const ativo=(c)=> c.status!=="inativo" && !c.admissaoCancelada && !(c.demissao&&c.demissao.data&&c.demissao.data<ini) && !(c.fimContrato&&c.fimContrato<ini);
+      const casaNm=(u)=> (u==null||u==="todas")?"Todas as casas":unidadeNome(Number(u),unidades);
+      clts.filter(c=>ativo(c)&&naCasa(c.unidade)).forEach(c=>{ if(c.vinculo==="confianca"&&c.sigiloso&&!podeSigilo) return;
+        const fixo=c.vinculo==="fixo", conf=c.vinculo==="confianca", mais=!fixo&&!conf&&ehCltMais(c,CLT_MAIS_ENV.v);
+        const sal=Number(c.salario||0), comb=Number(c.salarioCombinado||0); const valor=(!fixo&&comb>0)?comb:sal;
+        const ordem=mais?1:fixo?3:conf?4:2; const tipo=mais?"CLT+ (registrado)":fixo?"Freela Fixo":conf?"Gerência & Diretoria":"CLT";
+        const obs=(fixo||(conf&&!(comb>0)))?"salário mensal":(comb>0?"líquido combinado com a Diretoria"+(sal&&Math.abs(sal-comb)>0.009?" · carteira "+fmtBRL(sal):""):"sem valor combinado — salário do cadastro");
+        out.push({o:ordem, r:[S(c.nome),S(tipo),S(c.cargo||""),S(casaNm(c.unidade)),B(valor),S(obs)]}); });
+      (pjs||[]).filter(pj=>pjAtivoNoPeriodo(pj,ini,fim)&&(casa==="todas"||naCasa(pj.unidade)||pj.unidade==null||pj.unidade==="todas")).forEach(pj=>{
+        out.push({o:5, r:[S(pj.nome),S("PJ"),S(pj.servico||"Prestação de serviço"),S(casaNm(pj.unidade)),B(pj.valor),S("valor mensal do contrato"+(pjForaNoMes(pj.id,ym)?" · pago fora do sistema":""))]}); });
+      out.sort((a,b)=>(a.o-b.o)||String(a.r[0].v).localeCompare(String(b.r[0].v),"pt-BR"));
+      return {cols:["Nome","Vínculo","Cargo / serviço","Casa","Valor combinado (mês)","Observação"], rows:out.map(x=>x.r), tot:[4],
+        nota:"Valor combinado de cada pessoa, sem encargos nem descontos: CLT e CLT+ = líquido combinado com a Diretoria (quando houver); Freela Fixo = salário mensal; PJ = valor mensal do contrato. Ativos em "+rotPer+"."}; },
     pagos:()=>{ const out=[]; const nomeClt=(id)=>{ const c=clts.find(x=>String(x.id)===String(id)); return c?c:null; };
       Object.keys(pagamentosCLT||{}).forEach(id=>{ const c=nomeClt(id); if(!c||!naCasa(c.unidade)) return; if(c.vinculo==="confianca"&&c.sigiloso&&!podeSigilo) return;
         (pagamentosCLT[id]||[]).filter(p=>naData(p.data)).forEach(p=>out.push([S(p.data),S(c.nome),S(p.tipo==="vt"?"Vale-transporte":vinc(c)),S(p.comp?fmtCompetencia(p.comp):""),S(p.forma||""),S(p.obs||""),B(p.valor)])); });
@@ -4454,7 +4467,7 @@ function Relatorios() {
       out.sort((a,b)=>a[0].v.localeCompare(b[0].v)); out.forEach(r=>{ r[0]={v:fmtDataBR(r[0].v),t:"s"}; });
       return {cols:["Pago em","Nome","Tipo","Referente a","Forma","Observação","Valor"], rows:out, tot:[6], nota:"Tudo o que saiu do caixa com data de pagamento neste mês (extrato), de qualquer competência."}; },
   };
-  const filtros=[["pontodia","Ponto por dia"],["horasmes","Horas no período"],["folha","Folha do mês"],["dias","Dias trabalhados & faltas"],["extras","Horas extras"],["noturno","Adicional noturno"],["banco","Banco de horas"],["freelas","Freelancers"],["pj","Prestadores PJ"],["pagos","Pagamentos feitos"]];
+  const filtros=[["pontodia","Ponto por dia"],["horasmes","Horas no período"],["folha","Folha do mês"],["dias","Dias trabalhados & faltas"],["extras","Horas extras"],["noturno","Adicional noturno"],["banco","Banco de horas"],["freelas","Freelancers"],["pj","Prestadores PJ"],["pagos","Pagamentos feitos"],["combinados","Salários combinados"]];
   const rel=(()=>{ const r=R[f](); if(!busca.trim()) return r;
     const iN=r.cols.findIndex(c=>/^(Colaborador|Nome|Prestador|Freelancer)$/i.test(c)); if(iN<0) return r;   // relatório de uma pessoa só: já filtrado
     return {...r, rows:r.rows.filter(row=>bate(row[iN]&&row[iN].v)), nota:(r.nota?r.nota+" · ":"")+"filtrado por “"+busca.trim()+"”"}; })();
@@ -4527,6 +4540,30 @@ function Relatorios() {
   const exportarCSV=()=>{ const cel=(c)=> c.t==="s"?'"'+String(c.v).replace(/"/g,'""')+'"' : c.t==="h"||c.t==="saldo" ? fmtHoras(Math.round(c.v)).replace("h",":") : String(Math.round(c.v*100)/100).replace(".",",");
     const linhas=[rel.cols.join(";"), ...rel.rows.map(r=>r.map(cel).join(";")), ...(totRow?[totRow.map(cel).join(";")]:[])];
     baixarBlob(new Blob(["﻿"+linhas.join("\n")],{type:"text/csv;charset=utf-8"}),nomeArq.replace(/[\\/:*?"<>|]/g,"")+".csv"); toast("Relatório exportado ("+rel.rows.length+" linhas)"); };
+  // PDF de qualquer relatório desta tela (tabela simples, A4 deitado, com totais)
+  const exportarPdfRel=async()=>{ try{ const L=await carregarPdfLib(); const doc=await L.PDFDocument.create();
+      const fo=await doc.embedFont(L.StandardFonts.Helvetica), fb=await doc.embedFont(L.StandardFonts.HelveticaBold);
+      const limpo=(t)=>String(t==null?"":t).replace(/[\u2013\u2014]/g,"-").replace(/[^\x20-\x7E\u00A0-\u00FF]/g,"");
+      const W=842,H=595,M=28; const cor=L.rgb(0.09,0.29,0.17), cinza=L.rgb(0.45,0.47,0.5), faixa=L.rgb(0.95,0.97,0.95);
+      const fmt=(c)=> !c?"" : c.t==="brl"?fmtBRL(c.v) : (c.t==="h"||c.t==="saldo")?fmtHoras(Math.round(c.v)) : String(c.v);
+      const titulo=(filtros.find(x=>x[0]===f)||[])[1]||"Relatório"; const emp=(EMPRESAS_ENV.principal&&EMPRESAS_ENV.principal.razao)||"";
+      const pesos=rel.cols.map((h,i)=>{ const mx=Math.max(String(h).length, ...rel.rows.slice(0,200).map(r=>fmt(r[i]).length)); return Math.min(46,Math.max(6,mx)); });
+      const tw=W-2*M; const sp=pesos.reduce((a,b)=>a+b,0); const larg=pesos.map(p=>tw*p/sp); const xs=larg.map((_,i)=>M+larg.slice(0,i).reduce((a,b)=>a+b,0));
+      const corta=(t,w,font,sz)=>{ t=limpo(t); if(font.widthOfTextAtSize(t,sz)<=w-4) return t; while(t.length>1 && font.widthOfTextAtSize(t+"...",sz)>w-4) t=t.slice(0,-1); return t+"..."; };
+      const ehNum=(i)=> rel.rows.some(r=>r[i]&&r[i].t!=="s");
+      let pg, y; const novaPg=()=>{ pg=doc.addPage([W,H]); pg.drawRectangle({x:0,y:H-46,width:W,height:46,color:cor});
+        pg.drawText(limpo(titulo),{x:M,y:H-26,size:14,font:fb,color:L.rgb(1,1,1)}); pg.drawText(limpo((emp?emp+" · ":"")+rotPer+(casa!=="todas"?" · "+unidadeNome(Number(casa),unidades):"")),{x:M,y:H-40,size:8,font:fo,color:L.rgb(1,1,1)});
+        y=H-62; rel.cols.forEach((h,i)=>{ const t=corta(h,larg[i],fb,8); const w=fb.widthOfTextAtSize(t,8); pg.drawText(t,{x:ehNum(i)?xs[i]+larg[i]-w-10:xs[i]+2,y,size:8,font:fb,color:cor}); });
+        y-=6; pg.drawLine({start:{x:M,y},end:{x:W-M,y},thickness:0.8,color:cor}); y-=12; };
+      novaPg();
+      const linha=(cells,bold,i0)=>{ if(y<M+20) novaPg(); if(i0%2===0&&!bold) pg.drawRectangle({x:M,y:y-3,width:tw,height:12,color:faixa});
+        cells.forEach((c,i)=>{ const ft=bold?fb:fo; const t=corta(fmt(c),larg[i],ft,7.5); const w=ft.widthOfTextAtSize(t,7.5); pg.drawText(t,{x:ehNum(i)?xs[i]+larg[i]-w-10:xs[i]+2,y,size:7.5,font:ft,color:L.rgb(0.1,0.1,0.12)}); }); y-=12; };
+      rel.rows.forEach((r,i)=>linha(r,false,i));
+      if(totRow){ pg.drawLine({start:{x:M,y:y+9},end:{x:W-M,y:y+9},thickness:0.6,color:cor}); linha(totRow,true,1); }
+      if(rel.nota){ y-=6; if(y<M+20) novaPg(); const palavras=limpo(rel.nota).split(" "); let lin=""; palavras.forEach(w=>{ const t=lin?lin+" "+w:w; if(fo.widthOfTextAtSize(t,7)>tw){ pg.drawText(lin,{x:M,y,size:7,font:fo,color:cinza}); y-=10; lin=w; } else lin=t; }); if(lin) pg.drawText(lin,{x:M,y,size:7,font:fo,color:cinza}); }
+      doc.getPages().forEach((p,i,a)=>p.drawText(limpo("Gerado em "+new Date().toLocaleString("pt-BR")+" · Wilami Ponto & RH · página "+(i+1)+" de "+a.length),{x:M,y:14,size:6.5,font:fo,color:cinza}));
+      baixarBlob(new Blob([await doc.save()],{type:"application/pdf"}),nomeArq.replace(/[\\/:*?"<>|]/g,"")+".pdf"); toast("PDF gerado ("+rel.rows.length+" linhas)");
+    }catch(e){ console.error(e); toast("Não foi possível gerar o PDF: "+((e&&e.message)||e)); } };
   const exportarExcel=async()=>{ if(!window.ExcelJS){ exportarCSV(); return; } const wb=new ExcelJS.Workbook(); const ws=wb.addWorksheet("Relatório");
     ws.addRow([nomeArq]).font={bold:true,size:13}; ws.addRow(["Período "+rotPer]); ws.addRow([]);
     const h=ws.addRow(rel.cols); h.font={bold:true};
@@ -4538,6 +4575,7 @@ function Relatorios() {
   return <div className="fade-in">
     <PageHeader title="Relatórios" sub="Cálculo conforme CLT e Portaria 671/2021 · escolha o período (um dia, uma semana, o mês) · mesma conta da folha e de Pagamentos">
       <Btn variant="soft" icon={I.file||I.download} onClick={exportarFolhaPonto}>Folha de ponto p/ assinatura (PDF)</Btn>
+      <Btn variant="soft" icon={I.download} onClick={exportarPdfRel} aria-label="PDF do relatório">PDF</Btn>
       <Btn variant="ghost" icon={I.download} onClick={exportarCSV}>CSV</Btn>
       <Btn icon={I.download} onClick={exportarExcel}>Exportar Excel</Btn>
     </PageHeader>
