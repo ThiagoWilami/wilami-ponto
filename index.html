@@ -8730,6 +8730,9 @@ function CargoForm({inicial,onSalvar,onClose,nomesUsados}){
     {c.tipo==="pj" && <div className="mt-4 p-4 rounded-2xl border border-brand-200 bg-brand-50/40">
       <div className="text-xs font-bold text-brand-700 uppercase mb-1 flex items-center gap-1.5"><Icon d={I.doc} className="w-3.5 h-3.5"/>Contrato PJ deste cargo</div>
       <p className="text-xs text-slate-500 mb-3">O contrato usa o modelo-base (Documentos → Modelo de contrato PJ). Aqui você define o que muda para este cargo. As atribuições do contrato vêm do descritivo de função acima.</p>
+      <Field label="Modelo de contrato"><Select value={c.modeloContrato||""} onChange={e=>set("modeloContrato",e.target.value)} aria-label="Modelo de contrato do cargo">
+        <option value="">Automático pelo nome do cargo{modeloPJSugerido(c.nome)?" ("+MODELOS_PJ_FUNCAO[modeloPJSugerido(c.nome)].rotulo+")":" (modelo-base)"}</option>
+        {Object.entries(MODELOS_PJ_FUNCAO).map(([k,m])=><option key={k} value={k}>{m.rotulo}</option>)}<option value="padrao">Modelo-base (cláusulas editáveis)</option></Select></Field>
       <Field label="Objeto do contrato (serviço)"><Input value={c.objetoContrato||""} onChange={e=>set("objetoContrato",e.target.value)} placeholder={"Ex.: Gestão e Operação de Bar"}/></Field>
       {opcionais.length>0 && <div className="mt-3"><div className="text-xs font-semibold text-slate-600 mb-1.5">Cláusulas que entram neste contrato</div>
         <div className="grid sm:grid-cols-2 gap-1.5">{opcionais.map(o=>{ const on=!(c.clausulasOff||[]).includes(o.id);
@@ -8910,6 +8913,117 @@ function montarContratoPJ({modelo, empresa, pj, cargo, extras}){
   blocos.push({t:"testemunhas", t1:empresa.testemunha1||"", t2:empresa.testemunha2||""});
   return blocos;
 }
+/* ===== Modelos de contrato PJ por função (cozinha produção, chef/gestão técnica, gerente de unidade, maître) =====
+   Texto fixo dos modelos da empresa; os espaços (contratada, CNPJ, endereço, representante, CPF, unidade, valor, data)
+   são preenchidos com o cadastro do prestador (vindo do link da vaga) e o valor combinado NA VAGA. */
+const MODELOS_PJ_FUNCAO = {
+  cozinha_producao:{ rotulo:"Produção de cozinha (cozinheiro)", servicos:"SERVIÇOS DE PRODUÇÃO DE COZINHA", modelo:"Modelo para atividades de cozinheiro", nomeContrato:"Produção de Cozinha", objeto:"serviços de produção de cozinha",
+    itens:["Preparar, cozinhar, montar e finalizar os alimentos previstos na programação e nas fichas técnicas aplicáveis.","Executar fichas técnicas, porcionamentos, rendimentos e padrões de apresentação definidos para cada preparação.","Organizar a praça de trabalho, o mise en place e a sequência de produção.","Controlar validade, identificação, etiquetagem, armazenamento e rotação dos alimentos sob sua manipulação.","Registrar perdas, sobras, descartes, desvios de rendimento e desperdícios identificados.","Realizar limpeza operacional e conservação dos equipamentos e utensílios utilizados, sem prejuízo da limpeza estrutural atribuída a terceiros.","Executar produção e finalização para eventos, operações externas e demandas extraordinárias formalmente programadas.","Comunicar faltas de insumos, falhas de equipamentos, risco sanitário ou impedimento de produção."],
+    indicadores:[["Cumprimento da produção programada","Mapa de produção e aceite"],["Conformidade com fichas técnicas","Checklist e amostragem"],["Índice de perdas e desperdícios","Relatório de perdas e pesagens"],["Pontualidade das entregas de produção","Horário e aceite da liberação"],["Cumprimento dos controles sanitários","Checklists de temperatura, validade e higiene"],["Relatório de produção, sobras e descartes","Relatório por período/evento"]] },
+  cozinha_gestao:{ rotulo:"Gestão técnica de cozinha (chef / sub chef)", servicos:"SERVIÇOS DE GESTÃO TÉCNICA DE COZINHA", modelo:"Modelo para atividades de chef de cozinha", nomeContrato:"Gestão Técnica de Cozinha", objeto:"serviços de gestão técnica de cozinha",
+    itens:["Planejar e gerir tecnicamente a cozinha, a produção e os fluxos de trabalho.","Desenvolver, atualizar e revisar cardápios conforme diretrizes comerciais, disponibilidade de insumos e viabilidade operacional.","Elaborar, entregar, revisar e manter atualizadas as fichas técnicas de preparação, rendimento, porcionamento, custo e apresentação.","Definir e manter padrões de preparo, montagem, apresentação e finalização.","Manter o padrão de qualidade dos alimentos e preparações em todas as etapas da produção e do serviço.","Acompanhar e desenvolver ações para melhoria do índice de satisfação dos clientes relacionado a alimentos e cozinha.","Planejar produção, dimensionar insumos e acompanhar consumos, rendimentos, perdas e desperdícios.","Treinar e orientar tecnicamente as equipes envolvidas na produção.","Apoiar tecnicamente eventos, operações externas e demandas especiais.","Planejar necessidades de equipamentos, utensílios, manutenção e organização da cozinha."],
+    indicadores:[["CMV da cozinha","Relatório de consumo, compras e estoque"],["Índice de perdas e desperdícios","Pesagens e relatório de perdas"],["Conformidade do padrão de qualidade","Checklist, degustação e auditoria"],["Índice de satisfação dos clientes","Avaliações, pesquisas e reclamações"],["Cumprimento dos cronogramas de produção","Mapa de produção e liberação"],["Treinamentos realizados","Lista de presença e conteúdo"],["Acompanhamento sanitário da produção","Checklists de temperatura, higiene, validade, armazenamento e não conformidades"]] },
+  gestao_unidade:{ rotulo:"Gestão de unidade (gerente da casa)", servicos:"SERVIÇOS DE GESTÃO DE UNIDADE", modelo:"Modelo para atividades de gerente de unidade", nomeContrato:"Gestão Operacional e Administrativa de Unidade", objeto:"serviços de gestão operacional e administrativa de unidade",
+    itens:["Gerenciar a operação administrativa e operacional da unidade conforme metas e programação aprovadas.","Elaborar a programação operacional e acompanhar abertura, funcionamento e fechamento.","Coordenar interfaces entre equipes próprias, terceirizadas, fornecedores e prestadores, respeitada a autonomia empresarial das partes.","Controlar estoques, compras, recebimentos, transferências, perdas e inventários.","Acompanhar faturamento, despesas, CMV, CMO, produtividade e resultado operacional.","Acompanhar manutenção preventiva e corretiva, registrando indisponibilidades e prioridades.","Supervisionar o cumprimento de padrões sanitários, de atendimento, segurança, organização e conservação.","Tratar e registrar ocorrências de clientes, fornecedores e operação.","Elaborar relatórios gerenciais e planos de ação."],
+    indicadores:[["Faturamento da unidade","Relatório do sistema de vendas"],["CMV real versus meta","Apuração de estoque e compras"],["CMO e produtividade","Relatório de pessoal/serviços e receita"],["Divergência de estoque","Inventário conciliado"],["Perdas e desperdícios","Relatório de ocorrências e valores"],["Avaliações e reclamações de clientes","Registros de canais e tratativas"],["Cumprimento do orçamento","DRE ou relatório gerencial"],["Disponibilidade dos equipamentos","Plano de manutenção e indisponibilidades"],["Entrega dos relatórios","Protocolo e prazo"],["Resultado operacional da unidade","Demonstrativo mensal validado"]] },
+  salao_maitre:{ rotulo:"Coordenação de salão e atendimento (maître)", servicos:"SERVIÇOS DE COORDENAÇÃO DE SALÃO E ATENDIMENTO", modelo:"Modelo para atividades de maître", nomeContrato:"Coordenação de Salão e Atendimento", objeto:"serviços de coordenação de salão e atendimento",
+    itens:["Planejar e organizar o atendimento de salão conforme reservas, eventos e volume previsto.","Organizar reservas, distribuição de mesas, mapa de salão e fluxo de clientes.","Elaborar o plano de serviço e conduzir briefings antes da abertura ou evento.","Recepcionar, orientar e acompanhar clientes durante o serviço.","Orientar tecnicamente a equipe de atendimento quanto aos padrões, cardápio, sequência e prioridades.","Coordenar montagem, conferências, abertura, serviço, desmontagem e encerramento do salão em eventos.","Realizar o tratamento inicial de reclamações e registrar ocorrências e soluções adotadas.","Conferir apresentação do salão, mise en place, equipamentos, utensílios e materiais de atendimento.","Comunicar quebras, faltas, riscos, manutenções e desvios operacionais."],
+    indicadores:[["Briefing realizado","Registro, horário e participantes"],["Plano de salão entregue","Mapa de mesas e distribuição"],["Cumprimento dos padrões de atendimento","Checklist e supervisão"],["Quantidade e natureza das reclamações","Livro ou relatório de ocorrências"],["Tempo de resposta às ocorrências","Registro de abertura e solução"],["Avaliação dos clientes","Pesquisa e canais de avaliação"],["Relatório de evento ou serviço","Relatório de fechamento"],["Conferência de montagem e desmontagem","Checklist assinado"],["Controle de quebras e materiais do salão","Relatório e evidências"]] },
+};
+// Modelo sugerido pelo nome do cargo/serviço (o cargo pode fixar outro em Cargos & funções)
+function modeloPJSugerido(nome){ const n=normTxt(nome||"");
+  if(/MAITRE|MAITR/.test(n)) return "salao_maitre";
+  if(/GERENTE/.test(n) && !/CONTROLADORIA|FINANCEIR|COMPRAS|RH\b/.test(n)) return "gestao_unidade";
+  if(/\bCHEF|\bCHEFE|SUB ?CHEF|HEAD COZINHA|SOUS/.test(n)) return "cozinha_gestao";
+  if(/COZINH|COZINHEIR|PRODUCAO|CHAPEIR|CONFEIT|PIZZA|SUSHI|GRELHA|PRACA/.test(n)) return "cozinha_producao";
+  return ""; }
+function montarContratoFuncao({chave, empresa, pj, extras, unidade}){
+  const M=MODELOS_PJ_FUNCAO[chave]; empresa=empresa||{}; extras=extras||{}; const ficha=pj.ficha||{}; const L="________________________________________";
+  const endPj=pj.endereco || [ficha.logradouro&&(ficha.logradouro+(ficha.numero?", nº "+ficha.numero:"")), ficha.complemento, ficha.bairro, ficha.cidade&&(ficha.cidade+(ficha.uf?"/"+ficha.uf:"")), ficha.cep&&("CEP "+ficha.cep)].filter(Boolean).join(", ");
+  const resp=pj.responsavel||ficha.responsavel||"";
+  const valor=Number(extras.valor!=null?extras.valor:pj.valor)||0, dia=Number(extras.diaPagamento||pj.diaPagamento)||10;
+  const cidade=empresa.cidade||"São Paulo/SP"; const dt=dataExtenso(extras.data);
+  const b=[];
+  b.push({t:"titulo",x:"CONTRATO DE PRESTAÇÃO DE SERVIÇOS"}); b.push({t:"titulo2",x:M.servicos}); b.push({t:"centro",x:M.modelo});
+  b.push({t:"tabela",linhas:[["CONTRATANTE",(empresa.razao||"").toUpperCase()],["CONTRATADA",(pj.nome||L).toUpperCase()],["UNIDADE",unidade||L],["VERSÃO","Gerado pelo sistema em "+new Date().toLocaleDateString("pt-BR")]]});
+  b.push({t:"centro",x:cidade+" | "+dt});
+  b.push({t:"qual",x:"CONTRATANTE: "+(empresa.razao||"").toUpperCase()+", pessoa jurídica de direito privado, inscrita no CNPJ nº "+(empresa.cnpj||"______")+", com sede na "+(empresa.endereco||"______")+", doravante denominada simplesmente CONTRATANTE."});
+  b.push({t:"qual",x:"CONTRATADA: "+(pj.nome||L).toUpperCase()+", inscrita no CNPJ nº "+(pj.cnpj||"______________________")+", com sede/endereço em "+(endPj||L)+", representada por "+(resp||pj.nome||"__________________________________")+", CPF nº "+(pj.cpf||"______________________")+", doravante denominada simplesmente CONTRATADA."});
+  b.push({t:"p",x:"As partes resolvem celebrar o presente Contrato de Prestação de Serviços de "+M.nomeContrato+", regido pelas cláusulas e condições seguintes."});
+  const cl=(n,tit)=>{ b.push({t:"clausula",x:"CLÁUSULA "+ORDINAIS_F[n-1]+" - "+tit}); }; const p=(x)=>b.push({t:"p",x}); const it=(x)=>b.push({t:"item",x:"• "+x});
+  cl(1,"DO OBJETO");
+  p("1.1. O presente contrato tem por objeto a prestação, pela CONTRATADA, de "+M.objeto+", conforme programação mensal, demandas formalmente registradas e padrões definidos pela CONTRATANTE.");
+  p("1.2. Integram o objeto, conforme a natureza e a programação dos serviços:"); M.itens.forEach(it);
+  p("1.3. As atividades serão contratadas por escopo, entrega, período, evento, turno ou projeto, conforme indicado no Anexo I, sem que a simples disponibilidade gere remuneração.");
+  cl(2,"DA EXECUÇÃO E DA PROGRAMAÇÃO");
+  ["2.1. Os serviços serão executados com autonomia técnica, organizacional e profissional, sem exclusividade, observado o escopo, os prazos, os resultados, as normas sanitárias e os padrões de qualidade aplicáveis.",
+   "2.2. Até o primeiro dia útil de cada mês, ou antes de cada evento ou projeto, as partes registrarão por escrito a programação das atividades, entregas, locais, prazos, critérios de aceite e respectivas remunerações.",
+   "2.3. Atividades adicionais deverão ser solicitadas e aceitas por escrito, por e-mail, aplicativo de mensagens ou sistema corporativo, passando a integrar a programação e a apuração.",
+   "2.4. A CONTRATADA poderá utilizar equipe própria ou indicar substituto tecnicamente habilitado, sob sua responsabilidade, desde que preserve a qualidade, a segurança e a integral execução do serviço.",
+   "2.5. Os serviços poderão ser prestados nas unidades indicadas pela CONTRATANTE, em eventos, cozinhas externas ou outros locais necessários ao objeto."].forEach(p);
+  cl(3,"DAS OBRIGAÇÕES DA CONTRATADA");
+  ["3.1. Executar os serviços com diligência, boa-fé e observância das boas práticas aplicáveis aos serviços de alimentação e atendimento.",
+   "3.2. Cumprir a programação aceita e comunicar imediatamente impedimentos, riscos sanitários, falhas operacionais, perdas, quebras ou ocorrências relevantes.",
+   "3.3. Zelar por equipamentos, utensílios, insumos, documentos, acessos e demais bens disponibilizados.",
+   "3.4. Manter registros, evidências e relatórios suficientes para comprovação das atividades e indicadores.",
+   "3.5. Preservar a confidencialidade das informações comerciais, financeiras, operacionais, receitas, fichas técnicas, clientes e fornecedores.",
+   "3.6. Manter regularidade fiscal e empresarial, emitir Nota Fiscal e responder pelas pessoas que utilizar na execução.",
+   "3.7. Cumprir a legislação aplicável, inclusive normas sanitárias, de segurança dos alimentos e de proteção de dados, dentro do escopo contratado."].forEach(p);
+  cl(4,"DAS OBRIGAÇÕES DA CONTRATANTE");
+  ["4.1. Disponibilizar informações, acessos, estrutura, equipamentos e documentos necessários à execução.",
+   "4.2. Informar previamente a programação, restrições da unidade, volume estimado, cardápio, público e alterações relevantes.",
+   "4.3. Avaliar os relatórios e entregas, apontando divergências fundamentadas em até 5 (cinco) dias úteis.",
+   "4.4. Efetuar os pagamentos devidos após a apuração, aceite e apresentação da Nota Fiscal.",
+   "4.5. Manter estrutura física e condições operacionais compatíveis com a execução segura dos serviços."].forEach(p);
+  cl(5,"DOS INDICADORES, ENTREGAS E CRITÉRIOS DE ACEITE");
+  p("5.1. A execução será acompanhada pelos seguintes indicadores e entregas, quando aplicáveis ao período contratado:");
+  b.push({t:"grade",cab:["INDICADOR OU ENTREGA","EVIDÊNCIA MÍNIMA","META/CRITÉRIO"],linhas:M.indicadores.map(([a,e])=>[a,e,"Conforme Anexo I"])});
+  p("5.2. As metas quantitativas, pesos, tolerâncias e fontes de dados serão definidas no Anexo I. A ausência de meta preenchida não autoriza desconto automático, mas a entrega permanece sujeita a comprovação e aceite.");
+  p("5.3. Indicador afetado por falha de estrutura, indisponibilidade de insumo, alteração determinada pela CONTRATANTE, ato de terceiro, caso fortuito ou força maior deverá ser analisado de forma ajustada e documentada.");
+  cl(6,"DA REMUNERAÇÃO E DA APURAÇÃO");
+  const vv=(x)=> Number(x)>0 ? fmtBRL(Number(x)) : "Não se aplica";
+  b.push({t:"grade",cab:["COMPONENTE","VALOR","UNIDADE","CRITÉRIO"],linhas:[["Componente mensal",valor>0?fmtBRL(valor)+" ("+extensoReais(valor)+")":"R$ __________","mês","Entregas mensais aceitas"],["Serviço/turno",vv(extras.porServico),"por serviço","Execução comprovada"],["Evento ou projeto",vv(extras.porEvento),"por evento/projeto","Entrega e aceite"],["Atividade adicional",vv(extras.porAtividade),"por atividade","Autorização prévia"],["Bônus por indicador",extras.bonus?String(extras.bonus):"Não se aplica","período","Meta definida no Anexo I"]]});
+  ["6.2. A remuneração será devida exclusivamente pelas atividades efetivamente executadas, comprovadas e aceitas, não constituindo pagamento por mera disponibilidade.",
+   "6.3. Quando houver componente mensal, eventual redução será proporcional ao peso das entregas não executadas sem justificativa aceita, conforme pesos definidos no Anexo I, vedada dupla penalização pelo mesmo fato.",
+   "6.4. Até o 2º dia útil do mês subsequente, a CONTRATADA apresentará relatório de execução. A CONTRATANTE terá 5 (cinco) dias úteis para validar ou apontar divergências fundamentadas.",
+   "6.5. O pagamento será efetuado no dia "+dia+" do mês subsequente, mediante Nota Fiscal apresentada com antecedência mínima de 10 dias. Se apresentada depois, o pagamento ocorrerá em até 10 dias de sua apresentação regular.",
+   "6.6. Os valores incluem tributos, encargos e despesas ordinárias da CONTRATADA. Despesas extraordinárias dependem de autorização prévia escrita e comprovação."].forEach(p);
+  cl(7,"DA VIGÊNCIA E DA RESCISÃO");
+  ["7.1. O contrato vigorará por prazo indeterminado a partir da assinatura.",
+   "7.2. Qualquer parte poderá encerrar o contrato mediante comunicação escrita, com efeitos a partir do recebimento. Se o encerramento for solicitado pela CONTRATADA, o saldo será pago no dia "+dia+" do mês subsequente; se promovido pela CONTRATANTE, em até 15 dias corridos da notificação.",
+   "7.3. O saldo considerará apenas atividades executadas e comprovadas até a data do encerramento, mediante Nota Fiscal. Valores de atividades não executadas não serão devidos.",
+   "7.4. Haverá rescisão imediata em caso de fraude, desvio, apropriação indevida, violação grave de confidencialidade, risco sanitário relevante, ato ilícito, assédio, abuso, discriminação, ameaça, violência ou descumprimento material insanável.",
+   "7.5. Para descumprimento material sanável, será concedido prazo de 5 dias úteis para correção. Em ocorrências graves envolvendo integridade, o prazo de manifestação poderá ser reduzido ou dispensado.",
+   "7.6. A rescisão não afasta o pagamento do que tiver sido efetivamente executado, nem a apuração documentada de perdas e danos."].forEach(p);
+  cl(8,"DOS ESTOQUES, EQUIPAMENTOS, UTENSÍLIOS E RESPONSABILIDADES");
+  ["8.1. A CONTRATADA deverá registrar e comunicar perdas, quebras, extravios, avarias, divergências e condições inadequadas identificadas durante os serviços.",
+   "8.2. A responsabilização dependerá de comprovação do dano, nexo causal e conduta culposa ou dolosa da CONTRATADA ou de pessoa por ela alocada.",
+   "8.3. Não serão imputados à CONTRATADA desgaste natural, vício do item, falha sistêmica, ausência de estrutura adequada, perda de processo previamente aceita, caso fortuito, força maior ou ato de terceiro fora de sua responsabilidade.",
+   "8.4. Qualquer ressarcimento dependerá de apuração documentada, contraditório e demonstração do valor pelo custo de reposição equivalente, considerada a depreciação. É vedada compensação unilateral sem comunicação prévia."].forEach(p);
+  cl(9,"DA CONFIDENCIALIDADE, DADOS E NÃO ALICIAMENTO");
+  ["9.1. A CONTRATADA manterá sigilo sobre informações comerciais, financeiras, operacionais e estratégicas, incluindo clientes, fornecedores, custos, receitas, fichas técnicas, planilhas e relatórios.",
+   "9.2. Os dados pessoais acessados serão utilizados apenas para executar o contrato, com medidas razoáveis de segurança e observância da legislação aplicável.",
+   "9.3. Durante a vigência, a CONTRATADA não utilizará informações confidenciais para desviar clientes, fornecedores ou oportunidades da CONTRATANTE, nem negociará diretamente com clientes apresentados para o mesmo objeto sem autorização escrita.",
+   "9.4. As obrigações de confidencialidade subsistirão após o encerramento."].forEach(p);
+  cl(10,"DA AUTONOMIA, DA EQUIPE E DO AMBIENTE RESPEITOSO");
+  ["10.1. Este contrato possui natureza civil e comercial. A CONTRATADA organizará seus meios e métodos, sem controle de jornada, exclusividade ou pessoalidade obrigatória, respondendo por tributos, encargos, licenças e equipe própria.",
+   "10.2. A autonomia contratual não dispensa o cumprimento de horários de entrega, janelas de acesso, programação de eventos, requisitos sanitários e padrões de resultado previamente acordados.",
+   "10.3. As partes manterão ambiente profissional livre de assédio moral ou sexual, abuso, humilhação, intimidação, ameaça, retaliação, violência, preconceito ou discriminação.",
+   "10.4. Ocorrências deverão ser comunicadas por escrito, preservando-se a confidencialidade, a dignidade das pessoas, a boa-fé e a proibição de retaliação. Medidas preventivas poderão ser adotadas sem reconhecimento automático de culpa."].forEach(p);
+  cl(11,"DAS COMUNICAÇÕES, RELATÓRIOS E PROVAS");
+  ["11.1. Serão válidas as comunicações por e-mail, aplicativo de mensagens ou sistema corporativo que permitam identificar remetente, data e conteúdo.",
+   "11.2. Programações, relatórios, checklists, registros fotográficos, planilhas, aprovações e ocorrências integrarão o contrato para comprovação dos serviços e apuração da remuneração."].forEach(p);
+  cl(12,"DAS DISPOSIÇÕES GERAIS");
+  ["12.1. Este instrumento substitui entendimentos anteriores sobre seu objeto. Alterações somente serão válidas por escrito e aceitas por ambas as partes.",
+   "12.2. A tolerância não implicará novação ou renúncia. A nulidade de disposição específica não afetará as demais.",
+   "12.3. Integram este contrato o Anexo I - Programação, Indicadores e Apuração e os documentos nele referenciados."].forEach(p);
+  cl(13,"DO FORO");
+  p("13.1. Fica eleito o Foro da Comarca de "+(empresa.foro||"São Paulo/SP")+", com renúncia a qualquer outro, por mais privilegiado que seja, para dirimir controvérsias decorrentes deste contrato.");
+  b.push({t:"local",x:cidade+", "+dt+"."});
+  b.push({t:"assin",x:"CONTRATANTE",n:(empresa.razao||"").toUpperCase(),d:empresa.cnpj?"CNPJ: "+empresa.cnpj:"",r:empresa.representante||"Representante Legal"});
+  b.push({t:"assin",x:"CONTRATADA",n:"Nome/Razão social: "+(pj.nome||"").toUpperCase(),d:"CNPJ: "+(pj.cnpj||"______________________________"),r:resp?("Representante: "+resp+(pj.cpf?" · CPF "+pj.cpf:"")):""});
+  b.push({t:"testemunhas", t1:empresa.testemunha1||"", t2:empresa.testemunha2||""});
+  return b; }
 async function pdfContratoPJ(blocos){
   const PDFLib=await carregarPdfLib();
   const doc=await PDFLib.PDFDocument.create();
@@ -8925,6 +9039,16 @@ async function pdfContratoPJ(blocos){
   };
   blocos.forEach(b=>{
     if(b.t==="titulo"){ escrever(b.x,{f:bold,size:13,centro:true,gap:6}); y-=10; }
+    else if(b.t==="titulo2"){ y+=6; escrever(b.x,{f:bold,size:12,centro:true,gap:4}); }
+    else if(b.t==="centro"){ escrever(b.x,{size:10.5,centro:true,gap:4}); y-=6; }
+    else if(b.t==="tabela"||b.t==="grade"){ // tabela com bordas (dados do contrato / indicadores / remuneração)
+      const linhas=b.t==="tabela"?b.linhas:[b.cab,...b.linhas]; const nc=linhas[0].length;
+      const larg=b.t==="tabela"?[120,W-120]:(nc===3?[W*0.36,W*0.42,W*0.22]:[W*0.24,W*0.30,W*0.18,W*0.28]);
+      const quebra=(txt,w,f,sz)=>{ const ps=limpo(txt).split(/\s+/).filter(Boolean); const out=[]; let at=""; ps.forEach(wd=>{ const t=at?at+" "+wd:wd; if(f.widthOfTextAtSize(t,sz)>w-8&&at){ out.push(at); at=wd; } else at=t; }); if(at) out.push(at); return out.length?out:[""]; };
+      linhas.forEach((ln,ri)=>{ const cab=(b.t==="grade"&&ri===0); const sz=9; const cels=ln.map((c,ci)=>quebra(c,larg[ci],(cab||(b.t==="tabela"&&ci===0))?bold:font,sz)); const h=Math.max(...cels.map(c=>c.length))*(sz+2.5)+6;
+        if(y-h<64) nova(); let x=X; cels.forEach((c,ci)=>{ pg.drawRectangle({x,y:y-h+sz,width:larg[ci],height:h,borderWidth:0.5,borderColor:PDFLib.rgb(0.55,0.55,0.55),color:cab?PDFLib.rgb(0.92,0.94,0.92):undefined});
+          c.forEach((l,li)=>pg.drawText(l,{x:x+4,y:y-3-li*(sz+2.5),size:sz,font:(cab||(b.t==="tabela"&&ci===0))?bold:font})); x+=larg[ci]; }); y-=h; });
+      y-=10; }
     else if(b.t==="qual"){ escrever(b.x,{gap:3.5}); y-=6; }
     else if(b.t==="clausula"){ y-=10; if(y<120) nova(); escrever(b.x,{f:bold,size:11.5}); }
     else if(b.t==="subtitulo"){ escrever(b.x,{f:bold,size:11.5,gap:6}); }
@@ -9012,7 +9136,7 @@ function ModeloContratoPage(){
 
 /* ---------- Gerar contrato de um prestador ---------- */
 function GerarContratoModal({pj,onClose}){
-  const { modeloContratoPJ, empresaContratante:_empSalva, cargosDesc, salvarPj } = useStore();
+  const { modeloContratoPJ, empresaContratante:_empSalva, cargosDesc, salvarPj, unidades } = useStore();
   const empresaContratante=empresaEfetiva(_empSalva);
   const toast=useContext(ToastCtx);
   const cargosPJ=(cargosDesc||[]).filter(c=>c.tipo==="pj");
@@ -9020,10 +9144,16 @@ function GerarContratoModal({pj,onClose}){
   const [extras,setExtras]=useState({ valor:pj.valor||0, diaPagamento:pj.diaPagamento||10, avisoPrevio:(empresaContratante&&empresaContratante.avisoPrevio)||30, data:hojeStr() });
   const [gerando,setGerando]=useState(false);
   const cargo=cargosPJ.find(c=>c.nome===cargoNome)||{nome:pj.servico||"prestação de serviços", descritivo:""};
-  const blocos=montarContratoPJ({modelo:modeloContratoPJ, empresa:empresaContratante, pj, cargo, extras});
+  const modeloAuto=(cargo.modeloContrato && cargo.modeloContrato!=="padrao") ? cargo.modeloContrato : cargo.modeloContrato==="padrao" ? "padrao" : (modeloPJSugerido(cargo.nome)||modeloPJSugerido(pj.servico)||"padrao");
+  const [modeloSel,setModeloSel]=useState(null); const chaveModelo=modeloSel||modeloAuto;
+  const unidadeTxt=(pj.unidade==null||pj.unidade==="todas")?"Todas as casas":unidadeNome(pj.unidade,unidades);
+  const blocos= MODELOS_PJ_FUNCAO[chaveModelo] ? montarContratoFuncao({chave:chaveModelo, empresa:empresaContratante, pj, extras, unidade:unidadeTxt}) : montarContratoPJ({modelo:modeloContratoPJ, empresa:empresaContratante, pj, cargo, extras});
+  const valorVaga=Number(pj.valor)||0; const valorDiverge=valorVaga>0 && Math.abs((Number(extras.valor)||0)-valorVaga)>0.009;
   const avisos=[]; if(!(empresaContratante&&empresaContratante.razao)) avisos.push("Preencha os dados da empresa contratante em Documentos → Modelo de contrato PJ.");
   if(!pj.cnpj) avisos.push("O prestador está sem CNPJ."); if(!pj.endereco && !(pj.ficha&&pj.ficha.logradouro)) avisos.push("O prestador está sem endereço (edite os dados dele).");
-  if(!DESCRITIVO_LINHAS(cargo.descritivo).length) avisos.push("O cargo não tem descritivo — as atribuições sairão genéricas.");
+  if(!MODELOS_PJ_FUNCAO[chaveModelo] && !DESCRITIVO_LINHAS(cargo.descritivo).length) avisos.push("O cargo não tem descritivo — as atribuições sairão genéricas.");
+  if(valorDiverge) avisos.push("O valor do contrato ("+fmtBRL(Number(extras.valor)||0)+") é DIFERENTE do valor combinado na vaga/cadastro ("+fmtBRL(valorVaga)+"). Confira antes de gerar.");
+  if(!pj.cpf) avisos.push("O prestador está sem CPF do representante.");
   const gerar=async()=>{
     setGerando(true);
     try{
@@ -9041,14 +9171,15 @@ function GerarContratoModal({pj,onClose}){
       <div className="flex items-center justify-between mb-4"><h3 className="text-lg font-bold text-slate-900">Gerar contrato — {pj.nome}</h3><button onClick={onClose} className="text-slate-400 hover:text-slate-600"><Icon d={I.x}/></button></div>
       <div className="grid sm:grid-cols-4 gap-3">
         <div className="sm:col-span-2"><Field label="Cargo / serviço (define as cláusulas)"><Select value={cargoNome} onChange={e=>setCargoNome(e.target.value)}>{cargosPJ.length===0&&<option value="">— crie cargos PJ em Cargos & funções —</option>}{cargosPJ.map(c=><option key={c.nome}>{c.nome}</option>)}</Select></Field></div>
-        <Field label="Valor mensal (R$)"><Input type="number" value={extras.valor} onChange={e=>setExtras({...extras,valor:Number(e.target.value)})}/></Field>
+        <div className="sm:col-span-2"><Field label="Modelo de contrato"><Select value={chaveModelo} onChange={e=>setModeloSel(e.target.value)} aria-label="Modelo do contrato">{Object.entries(MODELOS_PJ_FUNCAO).map(([k,m])=><option key={k} value={k}>{m.rotulo}</option>)}<option value="padrao">Modelo-base (cláusulas editáveis)</option></Select></Field></div>
+        <Field label={"Valor mensal (vaga: "+fmtBRL(valorVaga)+")"}><Input type="number" value={extras.valor} onChange={e=>setExtras({...extras,valor:Number(e.target.value)})} aria-label="Valor mensal do contrato" className={valorDiverge?"border-rose-400 bg-rose-50":""}/></Field>
         <Field label="Dia do pagamento"><Input type="number" min="1" max="31" value={extras.diaPagamento} onChange={e=>setExtras({...extras,diaPagamento:Number(e.target.value)})}/></Field>
         <Field label="Aviso prévio (dias)"><Input type="number" value={extras.avisoPrevio} onChange={e=>setExtras({...extras,avisoPrevio:Number(e.target.value)})}/></Field>
         <Field label="Data do contrato"><Input type="date" value={extras.data} onChange={e=>setExtras({...extras,data:e.target.value})}/></Field>
       </div>
       {avisos.length>0 && <div className="mt-3 p-3 rounded-xl bg-amber-50 text-amber-800 text-sm space-y-0.5">{avisos.map((a,i)=><div key={i}>• {a}</div>)}</div>}
       <div className="mt-4 max-h-[45vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-[13px] leading-relaxed text-slate-800 font-serif">
-        {blocos.map((b,i)=> b.t==="titulo"?<p key={i} className="font-bold text-center mb-3">{b.x}</p> : b.t==="clausula"?<p key={i} className="font-bold mt-3">{b.x}</p> : b.t==="subtitulo"?<p key={i} className="font-bold mb-1">{b.x}</p> : b.t==="item"?<p key={i} className="pl-4">{b.x}</p> : b.t==="qual"?<p key={i} className="mb-2"><b>{b.x.split(":")[0]}:</b>{b.x.slice(b.x.indexOf(":")+1)}</p> : b.t==="assin"?<div key={i} className="mt-6"><div className="w-64 border-t border-slate-500 pt-1 font-bold">{b.x}</div><div>{b.n}</div><div className="text-xs text-slate-500">{b.d}</div>{b.r&&<div className="text-xs text-slate-600">{b.r}</div>}</div> : b.t==="testemunhas"?<p key={i} className="mt-6"><b>TESTEMUNHAS:</b> 1. {b.t1||"______________"} · 2. {b.t2||"______________"}</p> : <p key={i} className={cx("mb-1", b.t==="local"&&"mt-5")}>{b.x}</p>)}
+        {blocos.map((b,i)=> b.t==="titulo"?<p key={i} className="font-bold text-center mb-3">{b.x}</p> : b.t==="titulo2"?<p key={i} className="font-bold text-center -mt-2 mb-1">{b.x}</p> : b.t==="centro"?<p key={i} className="text-center text-xs mb-2">{b.x}</p> : (b.t==="tabela"||b.t==="grade")?<table key={i} className="w-full my-2 border border-slate-300 text-[12px]"><tbody>{(b.t==="tabela"?b.linhas:[b.cab,...b.linhas]).map((ln,ri)=><tr key={ri} className={b.t==="grade"&&ri===0?"bg-slate-100 font-bold":""}>{ln.map((c,ci)=><td key={ci} className={cx("border border-slate-300 px-2 py-1 align-top",b.t==="tabela"&&ci===0&&"font-bold w-32")}>{c}</td>)}</tr>)}</tbody></table> : b.t==="clausula"?<p key={i} className="font-bold mt-3">{b.x}</p> : b.t==="subtitulo"?<p key={i} className="font-bold mb-1">{b.x}</p> : b.t==="item"?<p key={i} className="pl-4">{b.x}</p> : b.t==="qual"?<p key={i} className="mb-2"><b>{b.x.split(":")[0]}:</b>{b.x.slice(b.x.indexOf(":")+1)}</p> : b.t==="assin"?<div key={i} className="mt-6"><div className="w-64 border-t border-slate-500 pt-1 font-bold">{b.x}</div><div>{b.n}</div><div className="text-xs text-slate-500">{b.d}</div>{b.r&&<div className="text-xs text-slate-600">{b.r}</div>}</div> : b.t==="testemunhas"?<p key={i} className="mt-6"><b>TESTEMUNHAS:</b> 1. {b.t1||"______________"} · 2. {b.t2||"______________"}</p> : <p key={i} className={cx("mb-1", b.t==="local"&&"mt-5")}>{b.x}</p>)}
       </div>
       <div className="flex gap-2 mt-4"><Btn variant="ghost" onClick={onClose}>Cancelar</Btn><Btn className="flex-1" icon={gerando?null:I.doc} disabled={gerando} onClick={gerar}>{gerando?"Gerando…":"Gerar PDF e salvar na pasta do prestador"}</Btn></div>
     </div>
