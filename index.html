@@ -2647,7 +2647,8 @@ function AvisoPjsForaEscala({uid}){
   const { pjs, escala, unidades, incluirPjNaEscala, can } = useStore();
   const toast=useContext(ToastCtx);
   const naEscala=(pj)=> Object.values(escala||{}).some(dias=>Object.values(dias||{}).some(arr=>(arr||[]).some(a=>a.tipo==="pj"&&String(a.pid)===String(pj.id))));
-  const fora=(pjs||[]).filter(pj=>pj.status!=="encerrado" && pj.escala!=="nao" && !(pj.origem==="convite"&&!pj.inicio) && !naEscala(pj));
+  // PJ de "Todas as casas" (diretoria, controladoria, compras, head…) não entra na escala; só o PJ da operação de uma casa
+  const fora=(pjs||[]).filter(pj=>pj.status!=="encerrado" && pj.escala!=="nao" && pj.unidade!=null && pj.unidade!=="todas" && !(pj.origem==="convite"&&!pj.inicio) && !naEscala(pj));
   if(!fora.length || !can("escala")) return null;
   const casa=unidadeNome(uid,unidades);
   return <Card className="p-4 mb-4 border-sky-200 bg-sky-50/60">
