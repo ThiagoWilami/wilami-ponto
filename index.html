@@ -10640,6 +10640,10 @@ function ConvitesPage(){
   const msgWhats=(c)=>`Olá${c.nome?", "+c.nome.split(" ")[0]:""}! Para fazer seu cadastro${c.tipo==="pj"?" como prestador de serviço":c.tipo==="free"?" como freelancer":""}, abra o link abaixo e envie fotos ou PDFs dos seus documentos — o sistema preenche os dados automaticamente:\n${linkConvite(c.id)}`;
   const abrirWhats=(c)=>{ const tel=c.tel?(c.tel.length<=11?"55"+c.tel:c.tel):""; window.open("https://wa.me/"+tel+"?text="+encodeURIComponent(msgWhats(c)),"_blank"); };
   const cancelar=(c)=>{ if(!confirm("Cancelar este convite? O link deixa de funcionar.")) return; nCol("convites").doc(c.id).set({status:"cancelado"},{merge:true}).then(()=>toast("Convite cancelado")); };
+  // Renovar: o MESMO link volta a valer por mais 30 dias (o candidato usa o link que já recebeu)
+  const renovar=(c,reabrir)=>{ if(reabrir && !confirm("Reabrir este convite cancelado? O mesmo link volta a funcionar por 30 dias.")) return;
+    nCol("convites").doc(c.id).set({status:"aberto", expira:Date.now()+30*864e5, renovadoEm:Date.now()},{merge:true})
+      .then(()=>toast("Link renovado por 30 dias — é o mesmo link; pode reenviar pelo WhatsApp")).catch(e=>toast("Não foi possível renovar: "+((e&&e.message)||e))); };
   const pessoaDo=(c)=>{ if(!c.pessoaKey) return null; const [t,...rest]=c.pessoaKey.split("-"); const id=rest.join("-"); return (t==="pj"?pjs:clts).find(p=>String(p.id)===id); };
   const lista=convites.filter(c=> filtro==="todos" || (filtro==="aberto"?c.status==="aberto":filtro==="preenchido"?c.status==="preenchido":c.status==="cancelado"||(c.status==="aberto"&&c.expira<Date.now())));
   const STATUS_C={ aberto:["Aguardando o candidato","amber"], preenchido:["Cadastro recebido","green"], cancelado:["Cancelado","slate"] };
@@ -10671,6 +10675,7 @@ function ConvitesPage(){
               <Btn size="sm" icon={I.arrow} onClick={()=>abrirWhats(c)}>WhatsApp</Btn>
               <button title="Cancelar convite" onClick={()=>cancelar(c)} className="w-8 h-8 rounded-lg grid place-items-center text-slate-400 hover:text-rose-500 hover:bg-rose-50"><Icon d={I.x} className="w-4 h-4"/></button>
             </>}
+            {(exp || c.status==="cancelado") && can("colaboradores") && <Btn size="sm" icon={I.refresh} onClick={()=>renovar(c, c.status==="cancelado")} aria-label={"Renovar convite "+((p&&p.nome)||c.nome||"")}>{c.status==="cancelado"?"Reabrir link":"Renovar link"}</Btn>}
             {c.status==="preenchido" && <Btn size="sm" variant="soft" icon={I.eye} onClick={()=>setVer({c,p})}>Ver cadastro</Btn>}
           </div>
         </Card>; })}
