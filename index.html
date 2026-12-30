@@ -8937,7 +8937,7 @@ function modeloPJSugerido(nome){ const n=normTxt(nome||"");
   if(/\bCHEF|\bCHEFE|SUB ?CHEF|HEAD COZINHA|SOUS/.test(n)) return "cozinha_gestao";
   if(/COZINH|COZINHEIR|PRODUCAO|CHAPEIR|CONFEIT|PIZZA|SUSHI|GRELHA|PRACA/.test(n)) return "cozinha_producao";
   return ""; }
-function montarContratoFuncao({chave, empresa, pj, extras, unidade}){
+function montarContratoFuncao({chave, empresa, pj, extras, unidade, anexo}){
   const M=MODELOS_PJ_FUNCAO[chave]; empresa=empresa||{}; extras=extras||{}; const ficha=pj.ficha||{}; const L="________________________________________";
   const endPj=pj.endereco || [ficha.logradouro&&(ficha.logradouro+(ficha.numero?", nº "+ficha.numero:"")), ficha.complemento, ficha.bairro, ficha.cidade&&(ficha.cidade+(ficha.uf?"/"+ficha.uf:"")), ficha.cep&&("CEP "+ficha.cep)].filter(Boolean).join(", ");
   const resp=pj.responsavel||ficha.responsavel||"";
@@ -8982,7 +8982,10 @@ function montarContratoFuncao({chave, empresa, pj, extras, unidade}){
   p("5.3. Indicador afetado por falha de estrutura, indisponibilidade de insumo, alteração determinada pela CONTRATANTE, ato de terceiro, caso fortuito ou força maior deverá ser analisado de forma ajustada e documentada.");
   cl(6,"DA REMUNERAÇÃO E DA APURAÇÃO");
   const vv=(x)=> Number(x)>0 ? fmtBRL(Number(x)) : "Não se aplica";
-  b.push({t:"grade",cab:["COMPONENTE","VALOR","UNIDADE","CRITÉRIO"],linhas:[["Componente mensal",valor>0?fmtBRL(valor)+" ("+extensoReais(valor)+")":"R$ __________","mês","Entregas mensais aceitas"],["Serviço/turno",vv(extras.porServico),"por serviço","Execução comprovada"],["Evento ou projeto",vv(extras.porEvento),"por evento/projeto","Entrega e aceite"],["Atividade adicional",vv(extras.porAtividade),"por atividade","Autorização prévia"],["Bônus por indicador",extras.bonus?String(extras.bonus):"Não se aplica","período","Meta definida no Anexo I"]]});
+  const ax=anexo||anexoPadraoPJ(chave,valor); const fixo=Number(ax.fixo)||0;
+  const bonusTxt=[Number(ax.bonusMensal)>0?"mensal até "+fmtBRL(Number(ax.bonusMensal)):"", Number(ax.bonusTrim)>0?"trimestral até "+fmtBRL(Number(ax.bonusTrim)):""].filter(Boolean).join("; ");
+  b.push({t:"grade",cab:["COMPONENTE","VALOR","UNIDADE","CRITÉRIO"],linhas:[["Componente mensal (honorários fixos)",fixo>0?fmtBRL(fixo)+" ("+extensoReais(fixo)+")":"R$ __________","mês","Entregas mensais aceitas"],["Serviço/turno",vv(ax.porServico),"por serviço","Execução comprovada"],["Evento ou projeto",vv(ax.porEvento),"por evento/projeto","Entrega e aceite"],["Atividade adicional",vv(ax.porAtividade),"por atividade","Autorização prévia"],["Bônus por indicador",bonusTxt||"Não se aplica",bonusTxt?"mês / trimestre":"período","Metas e pesos do Anexo I"]]});
+  b.push({t:"p",x:"6.1. Composição: honorários fixos de "+fmtBRL(fixo)+(bonusTxt?" mais bônus por indicadores ("+bonusTxt+"), totalizando potencial mensal equivalente de "+fmtBRL(potencialAnexo(ax))+" com 100% dos bônus":"")+", conforme detalhado no Anexo I."});
   ["6.2. A remuneração será devida exclusivamente pelas atividades efetivamente executadas, comprovadas e aceitas, não constituindo pagamento por mera disponibilidade.",
    "6.3. Quando houver componente mensal, eventual redução será proporcional ao peso das entregas não executadas sem justificativa aceita, conforme pesos definidos no Anexo I, vedada dupla penalização pelo mesmo fato.",
    "6.4. Até o 2º dia útil do mês subsequente, a CONTRATADA apresentará relatório de execução. A CONTRATANTE terá 5 (cinco) dias úteis para validar ou apontar divergências fundamentadas.",
@@ -9023,12 +9026,67 @@ function montarContratoFuncao({chave, empresa, pj, extras, unidade}){
   b.push({t:"assin",x:"CONTRATANTE",n:(empresa.razao||"").toUpperCase(),d:empresa.cnpj?"CNPJ: "+empresa.cnpj:"",r:empresa.representante||"Representante Legal"});
   b.push({t:"assin",x:"CONTRATADA",n:"Nome/Razão social: "+(pj.nome||"").toUpperCase(),d:"CNPJ: "+(pj.cnpj||"______________________________"),r:resp?("Representante: "+resp+(pj.cpf?" · CPF "+pj.cpf:"")):""});
   b.push({t:"testemunhas", t1:empresa.testemunha1||"", t2:empresa.testemunha2||""});
+  blocosAnexoI({anexo:ax, pj, unidade, valorVaga:valor}).forEach(x=>b.push(x));
+  return b; }
+/* ===== Anexo I (programação, indicadores e apuração) e divisão da remuneração do PJ =====
+   Regra da política Sky Hall: VALOR DA VAGA = honorários fixos + bônus mensal máximo + (bônus trimestral máximo ÷ 3).
+   Tabelas de indicadores (peso, teto e referência piloto) vêm da política; cada prestador pode ter o seu Anexo I editado. */
+const ANEXO_PJ_PRESETS = {
+  gestao_unidade:{ bonusMensal:1750, bonusTrim:5000,
+    mensais:[["Individual: CMV","30%",367.50,"CMV real ≥ 1 p.p. abaixo da base ajustada, sem queda de qualidade"],["Individual: CMO total","25%",306.25,"CMO por receita líquida ≥ 5% melhor que a base ajustada"],["Individual: estoque/perdas","20%",245.00,"Divergências ≤ 0,5% do valor inventariado e perdas ≥ 10% menores"],["Individual: eventos/OS","25%",306.25,"≥ 98% de conformidade das OS, sem falhas críticas e margem ≥ meta"],["Coletivo: resultado operacional","40%",210.00,"≥ 10% acima do orçamento ajustado"],["Coletivo: satisfação clientes","30%",157.50,"Nota ≥ 4,8/5"],["Coletivo: qualidade/sanidade","30%",157.50,"≥ 98% conformidade, sem não conformidade crítica"]],
+    trimestrais:[["Individual: margem/CMV","30%",1050.00,"Margem de contribuição ≥ 2 p.p. acima da base ajustada"],["Individual: CMO e orçamento","25%",875.00,"Desvio favorável ≥ 5% com nível de serviço preservado"],["Individual: inventário/perdas","20%",700.00,"Perdas ≥ 15% abaixo da base e inventários conciliados"],["Individual: eventos","25%",875.00,"Margem média ≥ 2 p.p. acima do plano e OS ≥ 98% conformes"],["Coletivo: resultado operacional","50%",750.00,"Resultado ≥ 12% acima do orçamento ajustado"],["Coletivo: satisfação","30%",450.00,"Média ≥ 4,8/5"],["Coletivo: melhoria contínua","20%",300.00,"Projeto aprovado com ganho ≥ 5% documentado"]],
+    metas:[["CMV total de A&B","≤ 25%","> 25% a 30%","> 30%"],["CMO total","< 28%","28% a 33%","> 33%"],["Prime Cost (CMV + CMO)","< 53%","53% a 63%","> 63%"],["Resultado operacional","≥ 20%","15% a < 20%","< 15%"],["Divergência física de estoque","≤ 0,5%","> 0,5% a 1%","> 1%"],["Satisfação clientes","≥ 4,8/5","4,5 a < 4,8","< 4,5"],["OS de eventos aprovadas previamente","100%","98% a < 100%","< 98%"],["Desvio do custo total do evento","≤ 2%","> 2% a 5%","> 5%"]] },
+  salao_maitre:{ bonusMensal:1500, bonusTrim:4500,
+    mensais:[["Individual: CMO do salão","35%",367.50,"Custo ajustado por cliente ≥ 5% abaixo da linha de base"],["Individual: satisfação","25%",262.50,"Nota ≥ 4,9/5, amostra representativa"],["Individual: escalas","20%",210.00,"Horas extras ≥ 10% abaixo da base, sem falta de cobertura"],["Individual: atendimento","20%",210.00,"Auditoria de conformidade ≥ 98%"],["Coletivo: satisfação geral","40%",180.00,"Nota ≥ 4,8/5"],["Coletivo: resultado operacional","30%",135.00,"≥ 10% acima do orçamento ajustado"],["Coletivo: produtividade do salão","30%",135.00,"Atendimentos por hora ≥ 10% acima da base"]],
+    trimestrais:[["Individual: eficiência CMO","40%",1260.00,"Custo ajustado ≥ 8% abaixo da base"],["Individual: produtividade","25%",787.50,"Atendimentos/hora ≥ 12% acima da base"],["Individual: satisfação","20%",630.00,"Evolução ≥ 0,3 ponto e nota final ≥ 4,7/5"],["Individual: melhoria implantada","15%",472.50,"Ganho operacional validado ≥ 5%"],["Coletivo: resultado unidade","40%",540.00,"≥ 10% acima do orçamento ajustado"],["Coletivo: satisfação sustentada","30%",405.00,"Média ≥ 4,8/5"],["Coletivo: eficiência do salão","30%",405.00,"Produtividade ≥ 10% acima da base"]],
+    metas:[["CMO do salão","≤ 12%","> 12% a 15%","> 15%"],["Satisfação clientes","≥ 4,8/5","4,5 a < 4,8","< 4,5"],["Auditoria operacional","≥ 98%","95% a < 98%","< 95%"],["Quebra mensal copos/taças / estoque ativo","≤ 2%","> 2% a 3%","> 3%"],["Quebra mensal pratos/louças / estoque ativo","≤ 1%","> 1% a 2%","> 2%"],["Perda de talheres / estoque ativo","≤ 0,5%","> 0,5% a 1%","> 1%"]] },
+  cozinha_gestao:{ bonusMensal:1500, bonusTrim:4500,
+    mensais:[["Individual: CMV técnico e rendimento","30%",315.00,"CMV ajustado pelo mix pelo menos 1 p.p. abaixo da base, sem perda de qualidade"],["Individual: CMO controlável da cozinha","30%",315.00,"CMO da cozinha ≤ 15% e produtividade/custo ajustado ≥ 5% melhor que a base, sem sobrecarga"],["Individual: perdas e desperdício","15%",157.50,"Perdas evitáveis ≥ 10% abaixo da base e registros completos"],["Individual: higiene, organização e identificação","25%",262.50,"Auditoria ≥ 98%, 100% das identificações e registros obrigatórios corretos, sem falha sanitária crítica"],["Coletivo: satisfação com alimentos","40%",180.00,"Nota ≥ 4,8/5, amostra representativa"],["Coletivo: resultado operacional","30%",135.00,"≥ 10% acima do orçamento ajustado"],["Coletivo: segurança e qualidade","30%",135.00,"Auditoria ≥ 98%, sem falhas críticas"]],
+    trimestrais:[["Individual: CMV sustentado","35%",1102.50,"Margem técnica ≥ 2 p.p. acima da base ajustada, por três meses"],["Individual: CMO sustentado da cozinha","35%",1102.50,"CMO ajustado ≥ 8% melhor que a base, com cobertura e qualidade preservadas"],["Individual: redução de perdas","15%",472.50,"Perdas ≥ 15% abaixo da base, sem postergação de registros"],["Individual: higiene, organização e melhorias","15%",472.50,"Auditorias ≥ 98%, identificação integral e melhoria documentada ≥ 5%, sem falha crítica"],["Coletivo: resultado da unidade","40%",540.00,"≥ 10% acima do orçamento ajustado"],["Coletivo: satisfação sustentada","30%",405.00,"Média ≥ 4,8/5"],["Coletivo: segurança alimentar","30%",405.00,"Conformidade ≥ 98%, sem falha crítica"]],
+    metas:[["CMV de alimentos","≤ 28%","> 28% a 33%","> 33%"],["CMO da cozinha","≤ 15%","> 15% a 18%","> 18%"],["Desperdício evitável / custo de alimentos","≤ 2%","> 2% a 4%","> 4%"],["Perdas por vencimento","≤ 0,5%","> 0,5% a 1%","> 1%"],["Consumo real x teórico","≤ 2%","> 2% a 3%","> 3%"],["Auditoria operacional","≥ 98%","95% a < 98%","< 95%"]] },
+  cozinha_producao:{ bonusMensal:0, bonusTrim:0, mensais:[], trimestrais:[],
+    metas:[["Desperdício evitável / custo de alimentos","≤ 2%","> 2% a 4%","> 4%"],["Perdas por vencimento","≤ 0,5%","> 0,5% a 1%","> 1%"],["Erros de produção","≤ 0,5%","> 0,5% a 1%","> 1%"],["Sobras não reaproveitáveis","≤ 1%","> 1% a 2%","> 2%"],["Auditoria operacional","≥ 98%","95% a < 98%","< 95%"]] },
+};
+const r2a=(v)=>Math.round((Number(v)||0)*100)/100;
+// Anexo padrão de um prestador: fixo = valor da vaga − bônus mensal − bônus trimestral ÷ 3
+function anexoPadraoPJ(chave, valorVaga){ const P=ANEXO_PJ_PRESETS[chave]||{bonusMensal:0,bonusTrim:0,mensais:[],trimestrais:[],metas:[]};
+  const fixo=r2a(Math.max(0,(Number(valorVaga)||0)-P.bonusMensal-P.bonusTrim/3));
+  return { fixo, bonusMensal:P.bonusMensal, bonusTrim:P.bonusTrim, porServico:0, porEvento:0, porAtividade:0,
+    mensais:P.mensais.map(x=>[...x]), trimestrais:P.trimestrais.map(x=>[...x]), metas:P.metas.map(x=>[...x]),
+    programacao:"Programação mensal registrada por escrito até o primeiro dia útil de cada mês (atividades, entregas, locais, prazos e critérios de aceite)." }; }
+const potencialAnexo=(a)=> r2a((Number(a&&a.fixo)||0)+(Number(a&&a.bonusMensal)||0)+(Number(a&&a.bonusTrim)||0)/3);
+// Blocos do Anexo I (vai no mesmo PDF, depois das assinaturas)
+function blocosAnexoI({anexo, pj, unidade, valorVaga}){ const a=anexo||{}; const b=[]; const R=(v)=>fmtBRL(r2a(v));
+  b.push({t:"quebra"}); b.push({t:"titulo",x:"ANEXO I"}); b.push({t:"titulo2",x:"PROGRAMAÇÃO, INDICADORES E APURAÇÃO"});
+  b.push({t:"tabela",linhas:[["CONTRATADA",(pj.nome||"").toUpperCase()],["UNIDADE",unidade||"—"],["VALOR DA VAGA","Potencial mensal equivalente de "+R(valorVaga||potencialAnexo(a))+" com 100% dos bônus"]]});
+  b.push({t:"clausula",x:"1. COMPOSIÇÃO DA REMUNERAÇÃO"});
+  const lin=[["Honorários fixos mensais",R(a.fixo),"mês","Entregas mensais aceitas"]];
+  if(Number(a.bonusMensal)>0) lin.push(["Bônus mensal por indicadores","até "+R(a.bonusMensal),"mês","Tabela 3 deste Anexo"]);
+  if(Number(a.bonusTrim)>0) lin.push(["Bônus trimestral por indicadores","até "+R(a.bonusTrim),"trimestre","Tabela 4 deste Anexo"]);
+  if(Number(a.porServico)>0) lin.push(["Serviço/turno",R(a.porServico),"por serviço","Execução comprovada"]);
+  if(Number(a.porEvento)>0) lin.push(["Evento ou projeto",R(a.porEvento),"por evento/projeto","Entrega e aceite"]);
+  if(Number(a.porAtividade)>0) lin.push(["Atividade adicional",R(a.porAtividade),"por atividade","Autorização prévia"]);
+  lin.push(["Potencial mensal equivalente",R(potencialAnexo(a)),"mês","Fixo + bônus mensal + bônus trimestral ÷ 3"]);
+  b.push({t:"grade",cab:["COMPONENTE","VALOR","UNIDADE","CRITÉRIO"],linhas:lin});
+  if(Number(a.bonusMensal)>0||Number(a.bonusTrim)>0){
+    b.push({t:"p",x:"1.1. Os bônus são contratuais e devidos somente quando cumpridas as condições deste Anexo, apurados com evidências; não integram os honorários fixos. Ponderação: 70% indicadores sob responsabilidade da CONTRATADA (individuais) e 30% resultados coletivos da unidade."});
+    b.push({t:"p",x:"1.2. Nos meses sem fechamento trimestral, o máximo faturável é de "+R(r2a(Number(a.fixo)+Number(a.bonusMensal)))+"; nos meses com bônus trimestral integral, de "+R(r2a(Number(a.fixo)+Number(a.bonusMensal)+Number(a.bonusTrim)))+". O mesmo resultado não é remunerado duas vezes (mensal e trimestral)."}); }
+  b.push({t:"clausula",x:"2. PROGRAMAÇÃO"}); b.push({t:"p",x:a.programacao||""});
+  const tabBonus=(rot,linhas)=>{ b.push({t:"clausula",x:rot}); b.push({t:"grade",cab:["DIMENSÃO","PESO NO GRUPO","TETO","META / REFERÊNCIA"],linhas:(linhas||[]).map(x=>[x[0],x[1],R(x[2]),x[3]])}); };
+  if(Number(a.bonusMensal)>0 && (a.mensais||[]).length) tabBonus("3. INDICADORES MENSAIS - teto "+R(a.bonusMensal),a.mensais);
+  if(Number(a.bonusTrim)>0 && (a.trimestrais||[]).length) tabBonus("4. INDICADORES TRIMESTRAIS - teto "+R(a.bonusTrim),a.trimestrais);
+  if((a.metas||[]).length){ b.push({t:"clausula",x:"5. METAS OPERACIONAIS (acompanhamento)"}); b.push({t:"grade",cab:["INDICADOR","META","ACEITÁVEL","CRÍTICO"],linhas:a.metas});
+    b.push({t:"p",x:"5.1. Metas-piloto a calibrar após 60 a 90 dias de dados confiáveis. Indicadores na faixa de meta representam boa execução ordinária e não geram, isoladamente, bônus."}); }
+  b.push({t:"clausula",x:"6. APURAÇÃO E PAGAMENTO"});
+  ["6.1. Até o 3º dia útil do mês subsequente, a CONTRATADA entrega relatório de execução e evidências dos indicadores.","6.2. Até o 5º dia útil, a CONTRATANTE valida os resultados ou aponta divergências fundamentadas.","6.3. Os valores apurados são pagos à pessoa jurídica mediante Nota Fiscal, conforme a Cláusula Sexta, com as retenções tributárias cabíveis.","6.4. Fatores externos (alteração de horário, demanda, preços, falta de insumos, obras, decisões da CONTRATANTE) serão registrados e considerados na apuração."].forEach(x=>b.push({t:"p",x}));
+  b.push({t:"rubricas"});
   return b; }
 async function pdfContratoPJ(blocos){
   const PDFLib=await carregarPdfLib();
   const doc=await PDFLib.PDFDocument.create();
   const font=await doc.embedFont(PDFLib.StandardFonts.TimesRoman), bold=await doc.embedFont(PDFLib.StandardFonts.TimesRomanBold);
-  const limpo=(t)=>String(t||"").replace(/[^\x20-\x7E\u00A0-\u00FF–—‘’“”•…]/g,"");
+  // a fonte do PDF não tem ≥ ≤ ≠: troca por texto equivalente (antes eram apagados e a meta perdia o sentido)
+  const limpo=(t)=>String(t||"").replace(/\s*≥\s*/g," no mínimo ").replace(/\s*≤\s*/g," no máximo ").replace(/≠/g,"diferente de").replace(/^\s+/,"").replace(/[^\x20-\x7E\u00A0-\u00FF–—‘’“”•…]/g,"");
   const X=64, W=467; let pg=doc.addPage([595,842]); let y=780;
   const nova=()=>{ pg=doc.addPage([595,842]); y=780; };
   const escrever=(txt,{f=font,size=11,gap=3.5,indent=0,centro=false}={})=>{
@@ -9039,6 +9097,9 @@ async function pdfContratoPJ(blocos){
   };
   blocos.forEach(b=>{
     if(b.t==="titulo"){ escrever(b.x,{f:bold,size:13,centro:true,gap:6}); y-=10; }
+    else if(b.t==="quebra"){ nova(); }
+    else if(b.t==="rubricas"){ if(y<120) nova(); y-=30; pg.drawLine({start:{x:X,y},end:{x:X+200,y},thickness:0.7}); pg.drawLine({start:{x:X+260,y},end:{x:X+460,y},thickness:0.7}); y-=12;
+      pg.drawText("Rubrica CONTRATANTE",{x:X,y,size:9,font}); pg.drawText("Rubrica CONTRATADA",{x:X+260,y,size:9,font}); y-=14; }
     else if(b.t==="titulo2"){ y+=6; escrever(b.x,{f:bold,size:12,centro:true,gap:4}); }
     else if(b.t==="centro"){ escrever(b.x,{size:10.5,centro:true,gap:4}); y-=6; }
     else if(b.t==="tabela"||b.t==="grade"){ // tabela com bordas (dados do contrato / indicadores / remuneração)
@@ -9134,6 +9195,29 @@ function ModeloContratoPage(){
   </div>;
 }
 
+/* ---------- Editor do Anexo I (remuneração por componente + tabelas de indicadores) ---------- */
+function AnexoIEditor({anexo,setAnexo,valorVaga}){
+  const a=anexo; const set=(k,v)=>setAnexo({...a,[k]:v}); const pot=potencialAnexo(a); const dif=valorVaga>0 && Math.abs(pot-valorVaga)>0.009;
+  const num=(k,rot)=><Field label={rot}><Input type="number" step="0.01" value={a[k]??""} onChange={e=>set(k,e.target.value===""?0:Number(e.target.value))} aria-label={"Anexo "+rot}/></Field>;
+  const Tab=({k,cab,moeda})=><div key={k} className="mt-3"><div className="text-xs font-bold text-slate-600 mb-1">{cab[0]}</div>
+    <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr className="text-slate-400">{cab.slice(1).map(h=><th key={h} className="text-left font-semibold px-1 py-1">{h}</th>)}<th/></tr></thead>
+      <tbody>{(a[k]||[]).map((ln,ri)=><tr key={ri}>{ln.map((c,ci)=><td key={ci} className="px-1 py-0.5"><input value={c} type={moeda&&ci===2?"number":"text"} step="0.01" onChange={e=>{ const n=(a[k]||[]).map(x=>[...x]); n[ri][ci]=moeda&&ci===2?Number(e.target.value):e.target.value; set(k,n); }} className={cx("w-full px-2 py-1 rounded-lg border border-slate-200", ci===0?"min-w-[170px]":ci===3?"min-w-[220px]":"min-w-[70px]")} aria-label={cab[0]+" linha "+(ri+1)+" coluna "+(ci+1)}/></td>)}
+        <td><button type="button" onClick={()=>set(k,(a[k]||[]).filter((_,j)=>j!==ri))} className="text-slate-400 hover:text-rose-600 px-1" title="Remover linha">×</button></td></tr>)}</tbody></table></div>
+    <button type="button" onClick={()=>set(k,[...(a[k]||[]),cab.slice(1).map((_,i)=>moeda&&i===2?0:"")])} className="text-xs text-brand-700 hover:underline mt-1">+ linha</button>
+    {moeda && (a[k]||[]).length>0 && <span className="text-[11px] text-slate-500 ml-3">soma dos tetos: {fmtBRL(r2a((a[k]||[]).reduce((s2,x)=>s2+(Number(x[2])||0),0)))}</span>}</div>;
+  return <div className="mt-4 p-4 rounded-2xl border border-brand-200 bg-brand-50/30" aria-label="Editor Anexo I">
+    <div className="font-bold text-slate-800">Remuneração e Anexo I deste prestador</div>
+    <p className="text-xs text-slate-500 mb-2">Valor da vaga = honorários fixos + bônus mensal máximo + bônus trimestral máximo ÷ 3. Os tetos e indicadores vêm da política Sky Hall; edite o que for diferente para esta pessoa.</p>
+    <div className="grid sm:grid-cols-3 gap-2">{num("fixo","Honorários fixos (mês)")}{num("bonusMensal","Bônus mensal máximo")}{num("bonusTrim","Bônus trimestral máximo")}{num("porServico","Por serviço/turno (opcional)")}{num("porEvento","Por evento/projeto (opcional)")}{num("porAtividade","Atividade adicional (opcional)")}</div>
+    <div className={cx("mt-2 p-2 rounded-lg text-sm", dif?"bg-rose-50 text-rose-700":"bg-emerald-50 text-emerald-800")} aria-label="Conferência do valor da vaga">
+      Potencial mensal: <b>{fmtBRL(a.fixo||0)}</b> + <b>{fmtBRL(a.bonusMensal||0)}</b> + <b>{fmtBRL(r2a((a.bonusTrim||0)/3))}</b> (trimestral ÷ 3) = <b>{fmtBRL(pot)}</b>
+      {valorVaga>0 && (dif ? <> · <b>diferente do valor da vaga ({fmtBRL(valorVaga)})</b> <button type="button" onClick={()=>set("fixo",r2a(Math.max(0,valorVaga-(a.bonusMensal||0)-(a.bonusTrim||0)/3)))} className="underline font-semibold ml-1">ajustar o fixo para bater</button></> : <> · bate com o valor da vaga ✓</>)}
+    </div>
+    <Field label="Programação (item 2 do Anexo)"><textarea value={a.programacao||""} onChange={e=>set("programacao",e.target.value)} rows={2} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"/></Field>
+    {Number(a.bonusMensal)>0 && Tab({k:"mensais",moeda:true,cab:["Indicadores mensais (bônus mensal)","Dimensão","Peso","Teto (R$)","Meta / referência"]})}
+    {Number(a.bonusTrim)>0 && Tab({k:"trimestrais",moeda:true,cab:["Indicadores trimestrais (bônus trimestral)","Dimensão","Peso","Teto (R$)","Meta / referência"]})}
+    {Tab({k:"metas",cab:["Metas operacionais (acompanhamento)","Indicador","Meta","Aceitável","Crítico"]})}
+  </div>; }
 /* ---------- Gerar contrato de um prestador ---------- */
 function GerarContratoModal({pj,onClose}){
   const { modeloContratoPJ, empresaContratante:_empSalva, cargosDesc, salvarPj, unidades } = useStore();
@@ -9146,13 +9230,16 @@ function GerarContratoModal({pj,onClose}){
   const cargo=cargosPJ.find(c=>c.nome===cargoNome)||{nome:pj.servico||"prestação de serviços", descritivo:""};
   const modeloAuto=(cargo.modeloContrato && cargo.modeloContrato!=="padrao") ? cargo.modeloContrato : cargo.modeloContrato==="padrao" ? "padrao" : (modeloPJSugerido(cargo.nome)||modeloPJSugerido(pj.servico)||"padrao");
   const [modeloSel,setModeloSel]=useState(null); const chaveModelo=modeloSel||modeloAuto;
+  const [anexoEd,setAnexoEd]=useState(null);
+  const anexo = anexoEd || ((pj.anexoContrato||{})[chaveModelo]) || anexoPadraoPJ(chaveModelo, Number(pj.valor)||Number(extras.valor)||0);
   const unidadeTxt=(pj.unidade==null||pj.unidade==="todas")?"Todas as casas":unidadeNome(pj.unidade,unidades);
-  const blocos= MODELOS_PJ_FUNCAO[chaveModelo] ? montarContratoFuncao({chave:chaveModelo, empresa:empresaContratante, pj, extras, unidade:unidadeTxt}) : montarContratoPJ({modelo:modeloContratoPJ, empresa:empresaContratante, pj, cargo, extras});
-  const valorVaga=Number(pj.valor)||0; const valorDiverge=valorVaga>0 && Math.abs((Number(extras.valor)||0)-valorVaga)>0.009;
+  const blocos= MODELOS_PJ_FUNCAO[chaveModelo] ? montarContratoFuncao({chave:chaveModelo, empresa:empresaContratante, pj, extras, unidade:unidadeTxt, anexo}) : montarContratoPJ({modelo:modeloContratoPJ, empresa:empresaContratante, pj, cargo, extras});
+  const valorVaga=Number(pj.valor)||0; const ehFuncao=!!MODELOS_PJ_FUNCAO[chaveModelo];
+  const valorDiverge=valorVaga>0 && Math.abs((ehFuncao?potencialAnexo(anexo):(Number(extras.valor)||0))-valorVaga)>0.009;
   const avisos=[]; if(!(empresaContratante&&empresaContratante.razao)) avisos.push("Preencha os dados da empresa contratante em Documentos → Modelo de contrato PJ.");
   if(!pj.cnpj) avisos.push("O prestador está sem CNPJ."); if(!pj.endereco && !(pj.ficha&&pj.ficha.logradouro)) avisos.push("O prestador está sem endereço (edite os dados dele).");
   if(!MODELOS_PJ_FUNCAO[chaveModelo] && !DESCRITIVO_LINHAS(cargo.descritivo).length) avisos.push("O cargo não tem descritivo — as atribuições sairão genéricas.");
-  if(valorDiverge) avisos.push("O valor do contrato ("+fmtBRL(Number(extras.valor)||0)+") é DIFERENTE do valor combinado na vaga/cadastro ("+fmtBRL(valorVaga)+"). Confira antes de gerar.");
+  if(valorDiverge) avisos.push("O valor do contrato ("+fmtBRL(ehFuncao?potencialAnexo(anexo):(Number(extras.valor)||0))+") é DIFERENTE do valor combinado na vaga/cadastro ("+fmtBRL(valorVaga)+"). Confira antes de gerar.");
   if(!pj.cpf) avisos.push("O prestador está sem CPF do representante.");
   const gerar=async()=>{
     setGerando(true);
@@ -9161,7 +9248,8 @@ function GerarContratoModal({pj,onClose}){
       const tipoKey=String(pj.id).indexOf("auto_")===0?"pj-"+pj.id:"pj-"+pj.id;
       await arqSalvar({ nome:"Contrato de prestação de serviços - "+cargo.nome+" - "+pj.nome+".pdf", donoKey:tipoKey, donoTipo:"pj", donoId:String(pj.id), donoNome:pj.nome, cpf:soDigitos(pj.cpf||pj.cnpj),
         pasta:"Contrato de prestação de serviço", categoria:"contrato", visivelColab:true, origem:"modelo" }, du);
-      if(cargo.nome && pj.servico!==cargo.nome) salvarPj({...pj, servico:cargo.nome});
+      const pjNovo={...pj, ...(cargo.nome && pj.servico!==cargo.nome?{servico:cargo.nome}:{}), ...(ehFuncao?{anexoContrato:{...(pj.anexoContrato||{}),[chaveModelo]:anexo}}:{})};
+      if(pjNovo.servico!==pj.servico || ehFuncao) salvarPj(pjNovo);
       toast("Contrato gerado e salvo na pasta — clique em Assinar para colher as assinaturas"); onClose();
     }catch(e){ toast("Não foi possível gerar o contrato: "+erroBanco(e)); }
     setGerando(false);
@@ -9171,15 +9259,18 @@ function GerarContratoModal({pj,onClose}){
       <div className="flex items-center justify-between mb-4"><h3 className="text-lg font-bold text-slate-900">Gerar contrato — {pj.nome}</h3><button onClick={onClose} className="text-slate-400 hover:text-slate-600"><Icon d={I.x}/></button></div>
       <div className="grid sm:grid-cols-4 gap-3">
         <div className="sm:col-span-2"><Field label="Cargo / serviço (define as cláusulas)"><Select value={cargoNome} onChange={e=>setCargoNome(e.target.value)}>{cargosPJ.length===0&&<option value="">— crie cargos PJ em Cargos & funções —</option>}{cargosPJ.map(c=><option key={c.nome}>{c.nome}</option>)}</Select></Field></div>
-        <div className="sm:col-span-2"><Field label="Modelo de contrato"><Select value={chaveModelo} onChange={e=>setModeloSel(e.target.value)} aria-label="Modelo do contrato">{Object.entries(MODELOS_PJ_FUNCAO).map(([k,m])=><option key={k} value={k}>{m.rotulo}</option>)}<option value="padrao">Modelo-base (cláusulas editáveis)</option></Select></Field></div>
-        <Field label={"Valor mensal (vaga: "+fmtBRL(valorVaga)+")"}><Input type="number" value={extras.valor} onChange={e=>setExtras({...extras,valor:Number(e.target.value)})} aria-label="Valor mensal do contrato" className={valorDiverge?"border-rose-400 bg-rose-50":""}/></Field>
+        <div className="sm:col-span-2"><Field label="Modelo de contrato"><Select value={chaveModelo} onChange={e=>{ setModeloSel(e.target.value); setAnexoEd(null); }} aria-label="Modelo do contrato">{Object.entries(MODELOS_PJ_FUNCAO).map(([k,m])=><option key={k} value={k}>{m.rotulo}</option>)}<option value="padrao">Modelo-base (cláusulas editáveis)</option></Select></Field></div>
+        {!ehFuncao && <Field label={"Valor mensal (vaga: "+fmtBRL(valorVaga)+")"}><Input type="number" value={extras.valor} onChange={e=>setExtras({...extras,valor:Number(e.target.value)})} aria-label="Valor mensal do contrato" className={valorDiverge?"border-rose-400 bg-rose-50":""}/></Field>}
+        {ehFuncao && <div className="text-sm"><div className="text-xs font-semibold text-slate-500 uppercase mb-1">Valor da vaga</div><div className="font-bold text-slate-900 pt-2">{fmtBRL(valorVaga)}</div></div>}
         <Field label="Dia do pagamento"><Input type="number" min="1" max="31" value={extras.diaPagamento} onChange={e=>setExtras({...extras,diaPagamento:Number(e.target.value)})}/></Field>
         <Field label="Aviso prévio (dias)"><Input type="number" value={extras.avisoPrevio} onChange={e=>setExtras({...extras,avisoPrevio:Number(e.target.value)})}/></Field>
         <Field label="Data do contrato"><Input type="date" value={extras.data} onChange={e=>setExtras({...extras,data:e.target.value})}/></Field>
       </div>
+      {ehFuncao && <AnexoIEditor anexo={anexo} setAnexo={setAnexoEd} valorVaga={valorVaga}/>}
+      {ehFuncao && <div className="mt-2 flex justify-end"><Btn size="sm" variant="soft" icon={I.check} onClick={()=>{ salvarPj({...pj, anexoContrato:{...(pj.anexoContrato||{}),[chaveModelo]:anexo}}); toast("Anexo I salvo para "+pj.nome); }} aria-label="Salvar Anexo I">Salvar Anexo I deste prestador</Btn></div>}
       {avisos.length>0 && <div className="mt-3 p-3 rounded-xl bg-amber-50 text-amber-800 text-sm space-y-0.5">{avisos.map((a,i)=><div key={i}>• {a}</div>)}</div>}
       <div className="mt-4 max-h-[45vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-[13px] leading-relaxed text-slate-800 font-serif">
-        {blocos.map((b,i)=> b.t==="titulo"?<p key={i} className="font-bold text-center mb-3">{b.x}</p> : b.t==="titulo2"?<p key={i} className="font-bold text-center -mt-2 mb-1">{b.x}</p> : b.t==="centro"?<p key={i} className="text-center text-xs mb-2">{b.x}</p> : (b.t==="tabela"||b.t==="grade")?<table key={i} className="w-full my-2 border border-slate-300 text-[12px]"><tbody>{(b.t==="tabela"?b.linhas:[b.cab,...b.linhas]).map((ln,ri)=><tr key={ri} className={b.t==="grade"&&ri===0?"bg-slate-100 font-bold":""}>{ln.map((c,ci)=><td key={ci} className={cx("border border-slate-300 px-2 py-1 align-top",b.t==="tabela"&&ci===0&&"font-bold w-32")}>{c}</td>)}</tr>)}</tbody></table> : b.t==="clausula"?<p key={i} className="font-bold mt-3">{b.x}</p> : b.t==="subtitulo"?<p key={i} className="font-bold mb-1">{b.x}</p> : b.t==="item"?<p key={i} className="pl-4">{b.x}</p> : b.t==="qual"?<p key={i} className="mb-2"><b>{b.x.split(":")[0]}:</b>{b.x.slice(b.x.indexOf(":")+1)}</p> : b.t==="assin"?<div key={i} className="mt-6"><div className="w-64 border-t border-slate-500 pt-1 font-bold">{b.x}</div><div>{b.n}</div><div className="text-xs text-slate-500">{b.d}</div>{b.r&&<div className="text-xs text-slate-600">{b.r}</div>}</div> : b.t==="testemunhas"?<p key={i} className="mt-6"><b>TESTEMUNHAS:</b> 1. {b.t1||"______________"} · 2. {b.t2||"______________"}</p> : <p key={i} className={cx("mb-1", b.t==="local"&&"mt-5")}>{b.x}</p>)}
+        {blocos.map((b,i)=> b.t==="titulo"?<p key={i} className="font-bold text-center mb-3">{b.x}</p> : b.t==="titulo2"?<p key={i} className="font-bold text-center -mt-2 mb-1">{b.x}</p> : b.t==="quebra"?<hr key={i} className="my-6 border-dashed border-slate-400"/> : b.t==="rubricas"?<p key={i} className="mt-6 text-xs text-slate-500">Rubrica CONTRATANTE ____________ · Rubrica CONTRATADA ____________</p> : b.t==="centro"?<p key={i} className="text-center text-xs mb-2">{b.x}</p> : (b.t==="tabela"||b.t==="grade")?<table key={i} className="w-full my-2 border border-slate-300 text-[12px]"><tbody>{(b.t==="tabela"?b.linhas:[b.cab,...b.linhas]).map((ln,ri)=><tr key={ri} className={b.t==="grade"&&ri===0?"bg-slate-100 font-bold":""}>{ln.map((c,ci)=><td key={ci} className={cx("border border-slate-300 px-2 py-1 align-top",b.t==="tabela"&&ci===0&&"font-bold w-32")}>{c}</td>)}</tr>)}</tbody></table> : b.t==="clausula"?<p key={i} className="font-bold mt-3">{b.x}</p> : b.t==="subtitulo"?<p key={i} className="font-bold mb-1">{b.x}</p> : b.t==="item"?<p key={i} className="pl-4">{b.x}</p> : b.t==="qual"?<p key={i} className="mb-2"><b>{b.x.split(":")[0]}:</b>{b.x.slice(b.x.indexOf(":")+1)}</p> : b.t==="assin"?<div key={i} className="mt-6"><div className="w-64 border-t border-slate-500 pt-1 font-bold">{b.x}</div><div>{b.n}</div><div className="text-xs text-slate-500">{b.d}</div>{b.r&&<div className="text-xs text-slate-600">{b.r}</div>}</div> : b.t==="testemunhas"?<p key={i} className="mt-6"><b>TESTEMUNHAS:</b> 1. {b.t1||"______________"} · 2. {b.t2||"______________"}</p> : <p key={i} className={cx("mb-1", b.t==="local"&&"mt-5")}>{b.x}</p>)}
       </div>
       <div className="flex gap-2 mt-4"><Btn variant="ghost" onClick={onClose}>Cancelar</Btn><Btn className="flex-1" icon={gerando?null:I.doc} disabled={gerando} onClick={gerar}>{gerando?"Gerando…":"Gerar PDF e salvar na pasta do prestador"}</Btn></div>
     </div>
